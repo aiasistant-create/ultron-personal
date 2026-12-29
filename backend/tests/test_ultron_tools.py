@@ -263,3 +263,51 @@ async def test_voice_stt_endpoint_validation_and_mocked_transcription(async_clie
         settings.GEMINI_ENABLED = False
         settings.GEMINI_API_KEY = None
 
+
+@pytest.mark.asyncio
+async def test_stock_quote_falls_back_to_cnbc_on_yahoo_429():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    yahoo_429 = MagicMock()
+    yahoo_429.status_code = 429
+
+    cnbc_ok = MagicMock()
+    cnbc_ok.status_code = 200
+    cnbc_ok.json.return_value = {
+        "FormattedQuoteResult": {
+            "FormattedQuote": [
+                {
+                    "code": 0,
+                    "symbol": "RELIANCE-IN",
+                    "name": "Reliance Industries Limited",
+                    "exchange": "National Stock Exchange of India",
+                    "currencyCode": "INR",
+                    "last": "1,221.00",
+                    "previous_day_closing": "1,230.40",
+                    "change": "-9.40",
+                    "change_pct": "-0.76%",
+                    "high": "1,231.00",
+                    "low": "1,212.80",
+                }
+            ]
+        }
+    }
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = [yahoo_429, cnbc_ok]
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.stocks_tool.httpx.AsyncClient", return_value=mock_client):
+        res = await dispatcher.dispatch(
+            ToolCall(call_id="c-fb", name="get_stock_quote", arguments={"symbol": "reliance.ns"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert res.success is True
+    data = json.loads(res.output)
+    assert data["symbol"] == "RELIANCE.NS"
+    assert data["price"] == 1221.0
+    assert data["currency"] == "INR"
+    assert data["change"] == -9.4
+
