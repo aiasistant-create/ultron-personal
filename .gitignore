@@ -50,6 +50,7 @@ frontend/out/
 # Tauri / Rust
 target/
 desktop/src-tauri/target/
+desktop/src-tauri/gen/
 
 # IDE / OS
 .vscode/
