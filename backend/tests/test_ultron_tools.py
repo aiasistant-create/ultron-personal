@@ -210,10 +210,17 @@ async def test_memory_and_tasks_api_crud_and_secret_block(async_client):
 
 def test_cloud_config_cors_and_postgres_detection(monkeypatch: pytest.MonkeyPatch):
     from app.core.config import Settings, get_settings
-    from app.db.session import is_postgres_enabled
+    from app.db.session import _normalize_postgres_dsn, is_postgres_enabled
 
     s = Settings(FRONTEND_URL="https://ultron-ai.vercel.app/")
     assert "https://ultron-ai.vercel.app" in s.effective_cors_origins
+
+    normalized = _normalize_postgres_dsn(
+        "postgres://u:p@ep-example.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert normalized.startswith("postgresql://u:p@")
+    assert "sslmode=require" in normalized
+    assert "channel_binding" not in normalized
 
     get_settings.cache_clear()
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@host/db")

@@ -3,6 +3,7 @@
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import aiosqlite
 
@@ -107,6 +108,20 @@ def is_postgres_enabled() -> bool:
     return url.startswith("postgresql://") or url.startswith("postgres://")
 
 
+def _normalize_postgres_dsn(raw_url: str) -> str:
+    """Normalize Postgres DSN for asyncpg (maps postgres:// and strips unsupported libpq params)."""
+    dsn = raw_url.strip()
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://") :]
+    parsed = urlparse(dsn)
+    filtered_qs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() != "channel_binding"
+    ]
+    return urlunparse(parsed._replace(query=urlencode(filtered_qs)))
+
+
 async def get_pg_pool() -> Any:
     """Return (or lazily create) the asyncpg connection pool for Cloud Postgres."""
     global _pg_pool
@@ -115,10 +130,8 @@ async def get_pg_pool() -> Any:
 
     import asyncpg  # Lazy import so local SQLite dev requires no extra binary
 
-    raw_url = (get_settings().DATABASE_URL or "").strip()
-    if raw_url.startswith("postgres://"):
-        raw_url = "postgresql://" + raw_url[len("postgres://") :]
-    _pg_pool = await asyncpg.create_pool(dsn=raw_url, min_size=1, max_size=5)
+    dsn = _normalize_postgres_dsn(get_settings().DATABASE_URL or "")
+    _pg_pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=5)
     return _pg_pool
 
 
