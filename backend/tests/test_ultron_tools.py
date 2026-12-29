@@ -230,3 +230,36 @@ def test_cloud_config_cors_and_postgres_detection(monkeypatch: pytest.MonkeyPatc
         monkeypatch.delenv("DATABASE_URL", raising=False)
         get_settings.cache_clear()
 
+
+@pytest.mark.asyncio
+async def test_voice_stt_endpoint_validation_and_mocked_transcription(async_client):
+    import base64
+
+    from app.core.config import get_settings
+
+    # Reject unsupported mime type
+    bad_mime = await async_client.post(
+        "/api/voice/stt",
+        json={"audio_base64": base64.b64encode(b"0" * 100).decode("ascii"), "mime_type": "text/plain"},
+    )
+    assert bad_mime.status_code == 400
+
+    # Mock Gemini transcription
+    settings = get_settings()
+    settings.GEMINI_ENABLED = True
+    settings.GEMINI_API_KEY = "test-key"
+    try:
+        with patch(
+            "app.api.routes_voice.GeminiProvider.transcribe_audio",
+            new=AsyncMock(return_value="Hey Ultron give me daily briefing"),
+        ):
+            ok = await async_client.post(
+                "/api/voice/stt",
+                json={"audio_base64": base64.b64encode(b"0" * 120).decode("ascii"), "mime_type": "audio/webm"},
+            )
+        assert ok.status_code == 200
+        assert ok.json()["transcript"] == "Hey Ultron give me daily briefing"
+    finally:
+        settings.GEMINI_ENABLED = False
+        settings.GEMINI_API_KEY = None
+

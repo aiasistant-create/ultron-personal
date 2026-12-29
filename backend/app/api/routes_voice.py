@@ -3,6 +3,8 @@
 Keeps ELEVENLABS_API_KEY strictly on the server; browser never receives credentials.
 """
 
+import base64
+import binascii
 import logging
 
 import httpx
@@ -12,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.core.auth import require_access_key
 from app.core.config import get_settings
+from app.providers.gemini_provider import GeminiProvider
 
 logger = logging.getLogger("ambrose.api.voice")
 
@@ -27,6 +30,23 @@ class TtsRequest(BaseModel):
     """Text-to-speech synthesis request payload."""
 
     text: str = Field(..., min_length=1, max_length=2000)
+
+
+class SttRequest(BaseModel):
+    """Speech-to-text transcription request payload (base64 encoded audio)."""
+
+    audio_base64: str = Field(..., min_length=8, max_length=7_000_000)
+    mime_type: str = Field(default="audio/webm", max_length=64)
+
+
+ALLOWED_AUDIO_MIMES = (
+    "audio/webm",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/wav",
+    "audio/mpeg",
+    "audio/x-wav",
+)
 
 
 @router.get("/status")
@@ -86,3 +106,30 @@ async def synthesize_speech(request: TtsRequest) -> Response:
         )
 
     return Response(content=res.content, media_type="audio/mpeg")
+
+
+@router.post("/stt", dependencies=[Depends(require_access_key)])
+async def transcribe_speech(request: SttRequest) -> dict[str, str]:
+    """Transcribe recorded voice audio using Gemini backend proxy."""
+    clean_mime = request.mime_type.split(";", 1)[0].strip().lower()
+    if clean_mime not in ALLOWED_AUDIO_MIMES:
+        raise HTTPException(status_code=400, detail=f"Unsupported audio format: {clean_mime}")
+
+    try:
+        audio_bytes = base64.b64decode(request.audio_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 audio payload.") from exc
+
+    if len(audio_bytes) < 64 or len(audio_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Audio clip size out of allowed range.")
+
+    provider = GeminiProvider()
+    try:
+        transcript = await provider.transcribe_audio(audio_bytes=audio_bytes, mime_type=clean_mime)
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("STT transcription failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Audio transcription failed.") from exc
+
+    return {"transcript": transcript}

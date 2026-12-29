@@ -9,9 +9,14 @@ import { loadUltronSettings } from "@/lib/storage";
 
 const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
+export function getActiveBackendUrl(): string {
+  const settings = loadUltronSettings();
+  return (settings.backendUrl.trim() || DEFAULT_API_BASE).replace(/\/+$/, "");
+}
+
 function getClientConfig(): { baseUrl: string; headers: Record<string, string> } {
   const settings = loadUltronSettings();
-  const baseUrl = (settings.backendUrl.trim() || DEFAULT_API_BASE).replace(/\/+$/, "");
+  const baseUrl = getActiveBackendUrl();
   const headers: Record<string, string> = {};
   if (settings.accessKey.trim()) {
     headers["X-Access-Key"] = settings.accessKey.trim();
@@ -196,6 +201,32 @@ export async function requestTtsAudio(text: string): Promise<Blob | null> {
   } catch {
     return null;
   }
+}
+
+export async function requestSttTranscript(audioBlob: Blob): Promise<string> {
+  const { baseUrl, headers } = getClientConfig();
+  const arrayBuf = await audioBlob.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuf);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  const audioBase64 = btoa(binary);
+  const res = await fetch(`${baseUrl}/api/voice/stt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({
+      audio_base64: audioBase64,
+      mime_type: audioBlob.type || "audio/webm",
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Speech transcription failed: HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as { transcript?: string };
+  return (data.transcript || "").trim();
 }
 
 export async function fetchMemories(): Promise<MemoryFact[]> {

@@ -4,6 +4,7 @@ Integrates with Google AI Studio (generativelanguage.googleapis.com/v1beta)
 using httpx so credentials remain strictly on the backend environment.
 """
 
+import base64
 import json
 import logging
 import time
@@ -134,7 +135,7 @@ class GeminiProvider(LLMProvider):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 res = await client.get(
                     f"{GEMINI_API_BASE}/models",
-                    params={"key": key},
+                    headers={"x-goog-api-key": key},
                 )
             latency = round((time.perf_counter() - start_time) * 1000, 2)
             if res.status_code != 200:
@@ -192,7 +193,11 @@ class GeminiProvider(LLMProvider):
 
         try:
             async with httpx.AsyncClient(timeout=self.settings.GEMINI_TIMEOUT_SECONDS) as client:
-                res = await client.post(url, params={"key": key}, json=payload)
+                res = await client.post(
+                    url,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                    json=payload,
+                )
         except httpx.TimeoutException as exc:
             raise RuntimeError("Gemini request timed out.") from exc
         except httpx.HTTPError as exc:
@@ -260,7 +265,11 @@ class GeminiProvider(LLMProvider):
                     req_payload["tools"] = [{"functionDeclarations": declarations}]
 
                 try:
-                    res = await client.post(url, params={"key": key}, json=req_payload)
+                    res = await client.post(
+                        url,
+                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                        json=req_payload,
+                    )
                 except httpx.TimeoutException as exc:
                     raise RuntimeError("Gemini request timed out.") from exc
                 except httpx.HTTPError as exc:
@@ -328,6 +337,58 @@ class GeminiProvider(LLMProvider):
                     tracker.advance_round()
 
         return "Tool round limit reached before finalizing a reply.", selected_model, tools_used
+
+    async def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        mime_type: str = "audio/webm",
+    ) -> str:
+        """Transcribe short spoken audio via Gemini multimodal input."""
+        key = self.settings.GEMINI_API_KEY
+        if not key or not self.settings.GEMINI_ENABLED:
+            raise PermissionError("Gemini provider is not enabled or credentials are missing.")
+
+        selected_model = self.settings.GEMINI_MODEL.removeprefix("models/")
+        url = f"{GEMINI_API_BASE}/models/{selected_model}:generateContent"
+        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "text": (
+                                "Transcribe the exact spoken words from this audio clip "
+                                "(supports English, Hindi, or Hinglish). Return ONLY the transcript text. "
+                                "If the audio contains only silence or noise with no speech, reply with EXACTLY: [SILENCE]"
+                            )
+                        },
+                        {"inlineData": {"mimeType": mime_type, "data": b64_audio}},
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.0},
+        }
+
+        async with httpx.AsyncClient(timeout=self.settings.GEMINI_TIMEOUT_SECONDS) as client:
+            res = await client.post(
+                url,
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                json=payload,
+            )
+
+        if res.status_code != 200:
+            logger.error("Gemini STT error HTTP %d: %s", res.status_code, self._redact(res.text[:200]))
+            raise RuntimeError(f"Speech transcription returned HTTP {res.status_code}.")
+
+        candidates = res.json().get("candidates") or []
+        if not candidates:
+            return ""
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        if text.upper() == "[SILENCE]" or text == "":
+            return ""
+        return text
 
     async def stream_response(
         self,

@@ -19,6 +19,7 @@ import {
   fetchConversations,
   fetchConversationMessages,
   deleteConversation,
+  getActiveBackendUrl,
   postChatMessage,
   HealthResponse,
   ConversationSummary,
@@ -323,7 +324,7 @@ export default function UltronDashboard() {
           </button>
         </div>
         <div className="text-[10px] text-slate-500 truncate">
-          {settings.backendUrl.trim() || "Local http://127.0.0.1:8000"}
+          {getActiveBackendUrl()}
         </div>
       </div>
     </>

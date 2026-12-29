@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { requestTtsAudio } from "@/lib/api";
+import { requestSttTranscript, requestTtsAudio } from "@/lib/api";
 
 /** Minimal typed declarations for browser Web Speech API (avoids `any`). */
 interface SpeechRecognitionResultItem {
@@ -43,8 +43,23 @@ interface BrowserSpeechRecognition {
 
 type SpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
+function isTauriDesktopRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  return (
+    Boolean(win.__TAURI_INTERNALS__) ||
+    window.location.protocol === "tauri:" ||
+    window.location.hostname === "tauri.localhost"
+  );
+}
+
 function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   if (typeof window === "undefined") return null;
+  if (isTauriDesktopRuntime()) {
+    // WebView2 exposes SpeechRecognition but fails with 'network' offline/cloud errors;
+    // prefer MediaRecorder + /api/voice/stt on desktop!
+    return null;
+  }
   const win = window as unknown as {
     SpeechRecognition?: SpeechRecognitionConstructor;
     webkitSpeechRecognition?: SpeechRecognitionConstructor;
@@ -52,7 +67,15 @@ function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-/** Short subtle futuristic cue when wake phrase triggers. */
+function hasMediaRecorderSupport(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  return (
+    typeof navigator.mediaDevices?.getUserMedia === "function" &&
+    typeof MediaRecorder !== "undefined"
+  );
+}
+
+/** Short subtle futuristic cue when wake phrase or recording triggers. */
 function playActivationChime(): void {
   if (typeof window === "undefined") return;
   try {
@@ -91,7 +114,9 @@ interface UseUltronVoiceOptions {
 }
 
 const noopSubscribe = () => () => {};
-const getSpeechSupportedSnapshot = () => Boolean(getSpeechRecognitionCtor());
+const getVoiceSupportedSnapshot = () =>
+  Boolean(getSpeechRecognitionCtor()) || hasMediaRecorderSupport();
+const getWakeWordSupportedSnapshot = () => Boolean(getSpeechRecognitionCtor());
 const getServerSnapshot = () => false;
 
 export function useUltronVoice({
@@ -103,9 +128,15 @@ export function useUltronVoice({
 }: UseUltronVoiceOptions) {
   const speechSupported = useSyncExternalStore(
     noopSubscribe,
-    getSpeechSupportedSnapshot,
+    getVoiceSupportedSnapshot,
     getServerSnapshot
   );
+  const wakeSupported = useSyncExternalStore(
+    noopSubscribe,
+    getWakeWordSupportedSnapshot,
+    getServerSnapshot
+  );
+
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
@@ -114,7 +145,12 @@ export function useUltronVoice({
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const startRecognitionRef = useRef<((isWakeMode: boolean) => void) | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordStopTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
   const manualActiveRef = useRef(false);
   const wakeActiveRef = useRef(false);
   const onFinalRef = useRef(onFinalTranscript);
@@ -151,6 +187,102 @@ export function useUltronVoice({
     setTtsMode("idle");
   }, []);
 
+  const stopMediaRecorder = useCallback(() => {
+    if (recordStopTimerRef.current !== null) {
+      window.clearTimeout(recordStopTimerRef.current);
+      recordStopTimerRef.current = null;
+    }
+    const mr = mediaRecorderRef.current;
+    if (mr && mr.state !== "inactive") {
+      try {
+        mr.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+  }, []);
+
+  const startMediaRecording = useCallback(async () => {
+    if (!hasMediaRecorderSupport()) {
+      setVoiceError("Microphone recording is not supported in this environment.");
+      return;
+    }
+    setVoiceError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : "";
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        setIsListening(false);
+        manualActiveRef.current = false;
+
+        if (!chunks.length) {
+          setInterimTranscript("");
+          return;
+        }
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size < 400) {
+          setInterimTranscript("");
+          return;
+        }
+
+        setInterimTranscript("Transcribing speech...");
+        void requestSttTranscript(blob)
+          .then((transcript) => {
+            setInterimTranscript("");
+            if (transcript) {
+              onFinalRef.current(transcript, autoSendRef.current);
+            } else {
+              setVoiceError("No clear speech detected. Tap core and speak clearly.");
+            }
+          })
+          .catch((err: unknown) => {
+            setInterimTranscript("");
+            const msg = err instanceof Error ? err.message : "Voice transcription failed.";
+            setVoiceError(msg);
+          });
+      };
+
+      mediaRecorderRef.current = recorder;
+      manualActiveRef.current = true;
+      setIsListening(true);
+      setInterimTranscript("Recording... tap core/mic again to send");
+      playActivationChime();
+      recorder.start();
+
+      // Safety auto-stop at 15 seconds so mic never stays stuck open
+      recordStopTimerRef.current = window.setTimeout(() => {
+        stopMediaRecorder();
+      }, 15000);
+    } catch {
+      manualActiveRef.current = false;
+      setIsListening(false);
+      setInterimTranscript("");
+      setVoiceError("Microphone access denied or unavailable.");
+    }
+  }, [stopMediaRecorder]);
+
   const speak = useCallback(
     async (text: string) => {
       if (!voiceReplyEnabled || !text.trim()) return;
@@ -159,7 +291,7 @@ export function useUltronVoice({
       const cleaned = text.replace(/```[\s\S]*?```/g, "code block").replace(/[*_`#]+/g, "").trim();
       if (!cleaned) return;
 
-      // 1. Prefer backend ElevenLabs TTS proxy when configured (Step 2)
+      // 1. Backend ElevenLabs TTS proxy
       const blob = await requestTtsAudio(cleaned);
       if (blob) {
         const url = URL.createObjectURL(blob);
@@ -184,11 +316,11 @@ export function useUltronVoice({
         }
       }
 
-      // 2. Graceful browser speechSynthesis fallback (works immediately with zero keys!)
+      // 2. Graceful browser speechSynthesis fallback
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         const utterance = new SpeechSynthesisUtterance(cleaned.slice(0, 600));
         utterance.rate = 0.96;
-        utterance.pitch = 0.78; // Deeper commanding tone
+        utterance.pitch = 0.78;
         utterance.volume = 1.0;
 
         const voices = window.speechSynthesis.getVoices();
@@ -209,114 +341,128 @@ export function useUltronVoice({
     [stopSpeaking, voiceReplyEnabled]
   );
 
-  const startRecognition = useCallback((isWakeMode: boolean) => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceError("Voice input requires Chrome or Edge (HTTPS / localhost).");
-      return;
-    }
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {
-        // Ignore already-stopped instance
-      }
-      recognitionRef.current = null;
-    }
-
-    setVoiceError(null);
-    const rec = new Ctor();
-    rec.continuous = isWakeMode;
-    rec.interimResults = true;
-    rec.lang = "en-IN";
-
-    rec.onresult = (event: SpeechRecognitionEventLike) => {
-      let interim = "";
-      let finalChunk = "";
-
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const piece = res[0]?.transcript || "";
-        if (res.isFinal) {
-          finalChunk += piece;
-        } else {
-          interim += piece;
+  const startRecognition = useCallback(
+    (isWakeMode: boolean) => {
+      const Ctor = getSpeechRecognitionCtor();
+      if (!Ctor) {
+        if (!isWakeMode) {
+          void startMediaRecording();
         }
+        return;
       }
 
-      if (manualActiveRef.current) {
-        setInterimTranscript(interim || finalChunk);
-        if (finalChunk.trim()) {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Ignore
+        }
+        recognitionRef.current = null;
+      }
+
+      setVoiceError(null);
+      const rec = new Ctor();
+      rec.continuous = isWakeMode;
+      rec.interimResults = true;
+      rec.lang = "en-IN";
+
+      rec.onresult = (event: SpeechRecognitionEventLike) => {
+        let interim = "";
+        let finalChunk = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const piece = res[0]?.transcript || "";
+          if (res.isFinal) {
+            finalChunk += piece;
+          } else {
+            interim += piece;
+          }
+        }
+
+        if (manualActiveRef.current) {
+          setInterimTranscript(interim || finalChunk);
+          if (finalChunk.trim()) {
+            manualActiveRef.current = false;
+            setIsListening(false);
+            setInterimTranscript("");
+            onFinalRef.current(finalChunk.trim(), autoSendRef.current);
+            try {
+              rec.stop();
+            } catch {
+              // Ignore
+            }
+          }
+          return;
+        }
+
+        if (isWakeMode && finalChunk.trim() && !busyRef.current) {
+          const match = finalChunk.match(WAKE_REGEX);
+          if (match) {
+            playActivationChime();
+            const command = (match[1] || "").trim();
+            if (command) {
+              setInterimTranscript("");
+              onFinalRef.current(command, true);
+            } else {
+              manualActiveRef.current = true;
+              setIsListening(true);
+              setInterimTranscript("Listening for your command...");
+            }
+          }
+        }
+      };
+
+      rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        if (event.error === "no-speech" || event.error === "aborted") {
+          return;
+        }
+        // Seamless fallback to MediaRecorder + backend STT if Web Speech hits 'network'
+        if (event.error === "network" && !isWakeMode && hasMediaRecorderSupport()) {
           manualActiveRef.current = false;
           setIsListening(false);
-          setInterimTranscript("");
-          onFinalRef.current(finalChunk.trim(), autoSendRef.current);
           try {
-            rec.stop();
+            rec.abort();
           } catch {
             // Ignore
           }
+          void startMediaRecording();
+          return;
         }
-        return;
-      }
-
-      // Wake-word mode: trigger on "Hey Ultron <command>"
-      if (isWakeMode && finalChunk.trim() && !busyRef.current) {
-        const match = finalChunk.match(WAKE_REGEX);
-        if (match) {
-          playActivationChime();
-          const command = (match[1] || "").trim();
-          if (command) {
-            setInterimTranscript("");
-            onFinalRef.current(command, true);
-          } else {
-            // User said only "Hey Ultron" — switch into active command capture
-            manualActiveRef.current = true;
-            setIsListening(true);
-            setInterimTranscript("Listening for your command...");
-          }
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          setVoiceError("Mic permission blocked. Allow microphone in settings.");
+          manualActiveRef.current = false;
+          wakeActiveRef.current = false;
+          setIsListening(false);
+          return;
         }
-      }
-    };
+        setVoiceError(`Voice error: ${event.error}`);
+      };
 
-    rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
-      if (event.error === "no-speech" || event.error === "aborted") {
-        return;
-      }
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        setVoiceError("Mic permission blocked. Allow microphone in browser settings.");
-        manualActiveRef.current = false;
-        wakeActiveRef.current = false;
-        setIsListening(false);
-        return;
-      }
-      setVoiceError(`Voice error: ${event.error}`);
-    };
+      rec.onend = () => {
+        if (manualActiveRef.current) {
+          manualActiveRef.current = false;
+          setIsListening(false);
+          setInterimTranscript("");
+        }
+        if (wakeEnabledRef.current && wakeActiveRef.current && !manualActiveRef.current) {
+          setTimeout(() => {
+            if (wakeEnabledRef.current && wakeActiveRef.current && !manualActiveRef.current) {
+              startRecognitionRef.current?.(true);
+            }
+          }, 350);
+        }
+      };
 
-    rec.onend = () => {
-      if (manualActiveRef.current) {
-        manualActiveRef.current = false;
-        setIsListening(false);
-        setInterimTranscript("");
+      recognitionRef.current = rec;
+      try {
+        rec.start();
+      } catch {
+        // Ignore InvalidStateError
       }
-      // Keep wake-word mode alive while enabled
-      if (wakeEnabledRef.current && wakeActiveRef.current && !manualActiveRef.current) {
-        setTimeout(() => {
-          if (wakeEnabledRef.current && wakeActiveRef.current && !manualActiveRef.current) {
-            startRecognitionRef.current?.(true);
-          }
-        }, 350);
-      }
-    };
-
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-    } catch {
-      // Ignore InvalidStateError if already started
-    }
-  }, []);
+    },
+    [startMediaRecording]
+  );
 
   useEffect(() => {
     startRecognitionRef.current = startRecognition;
@@ -324,6 +470,10 @@ export function useUltronVoice({
 
   const stopListening = useCallback(() => {
     manualActiveRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      stopMediaRecorder();
+      return;
+    }
     setIsListening(false);
     setInterimTranscript("");
     if (recognitionRef.current && !wakeEnabledRef.current) {
@@ -333,23 +483,26 @@ export function useUltronVoice({
         // Ignore
       }
     }
-  }, []);
+  }, [stopMediaRecorder]);
 
   const togglePushToTalk = useCallback(() => {
     stopSpeaking();
-    if (isListening) {
+    if (isListening || (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive")) {
       stopListening();
+      return;
+    }
+    if (!getSpeechRecognitionCtor()) {
+      void startMediaRecording();
       return;
     }
     manualActiveRef.current = true;
     setIsListening(true);
     setInterimTranscript("");
     startRecognition(false);
-  }, [isListening, startRecognition, stopListening, stopSpeaking]);
+  }, [isListening, startMediaRecording, startRecognition, stopListening, stopSpeaking]);
 
-  // Manage background wake-word listener lifecycle (active while app is open)
   useEffect(() => {
-    if (!wakeWordEnabled || !speechSupported) {
+    if (!wakeWordEnabled || !wakeSupported) {
       wakeActiveRef.current = false;
       if (!manualActiveRef.current && recognitionRef.current) {
         try {
@@ -378,12 +531,15 @@ export function useUltronVoice({
         recognitionRef.current = null;
       }
     };
-  }, [wakeWordEnabled, speechSupported, startRecognition]);
+  }, [wakeWordEnabled, wakeSupported, startRecognition]);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       stopSpeaking();
+      stopMediaRecorder();
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -392,13 +548,13 @@ export function useUltronVoice({
         }
       }
     };
-  }, [stopSpeaking]);
+  }, [stopMediaRecorder, stopSpeaking]);
 
   return {
     speechSupported,
     isListening,
     isSpeaking,
-    isWakeArmed: wakeWordEnabled && speechSupported && !isListening && !isSpeaking,
+    isWakeArmed: wakeWordEnabled && wakeSupported && !isListening && !isSpeaking,
     interimTranscript,
     voiceError,
     ttsMode,
