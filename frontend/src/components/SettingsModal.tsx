@@ -184,7 +184,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <span className="text-slate-100 block">Voice Reply (TTS)</span>
                   <span className="text-[10px] text-slate-500">
-                    Uses ElevenLabs in Step 2; browser voice fallback active now.
+                    Choose original System Default voice or ElevenLabs cloud voice.
                   </span>
                 </div>
                 <input
@@ -196,6 +196,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-red-600 cursor-pointer"
                 />
               </label>
+
+              {draft.voiceReplyEnabled && (
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-red-950/40">
+                  <div>
+                    <span className="text-slate-100 block">Voice Engine</span>
+                    <span className="text-[10px] text-slate-500">
+                      System Default = original deep voice (free &amp; instant).
+                    </span>
+                  </div>
+                  <select
+                    value={draft.voiceEngine}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        voiceEngine: e.target.value as "system" | "elevenlabs",
+                      })
+                    }
+                    className="rounded-lg border border-red-900/60 bg-black/70 px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-red-500"
+                  >
+                    <option value="system">System Default (Original)</option>
+                    <option value="elevenlabs">ElevenLabs Cloud</option>
+                  </select>
+                </div>
+              )}
 
               <label className="flex items-center justify-between cursor-pointer gap-3 pt-2 border-t border-red-950/40">
                 <div>

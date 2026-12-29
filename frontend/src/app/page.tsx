@@ -171,6 +171,7 @@ export default function UltronDashboard() {
   const voice = useUltronVoice({
     wakeWordEnabled: settings.wakeWordEnabled,
     voiceReplyEnabled: settings.voiceReplyEnabled,
+    voiceEngine: settings.voiceEngine,
     autoSendVoice: settings.autoSendVoice,
     isBusy: isLoading,
     onFinalTranscript: (text, shouldAutoSend) => {

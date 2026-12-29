@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { requestSttTranscript, requestTtsAudio } from "@/lib/api";
+import { VoiceEngine } from "@/lib/storage";
 
 /** Minimal typed declarations for browser Web Speech API (avoids `any`). */
 interface SpeechRecognitionResultItem {
@@ -108,6 +109,7 @@ const WAKE_REGEX = /\b(?:hey|hi|ok|okay)?\s*ultron\b[\s,.!?-]*(.*)/i;
 interface UseUltronVoiceOptions {
   wakeWordEnabled: boolean;
   voiceReplyEnabled: boolean;
+  voiceEngine?: VoiceEngine;
   autoSendVoice: boolean;
   isBusy: boolean;
   onFinalTranscript: (text: string, shouldAutoSend: boolean) => void;
@@ -122,6 +124,7 @@ const getServerSnapshot = () => false;
 export function useUltronVoice({
   wakeWordEnabled,
   voiceReplyEnabled,
+  voiceEngine = "system",
   autoSendVoice,
   isBusy,
   onFinalTranscript,
@@ -291,32 +294,34 @@ export function useUltronVoice({
       const cleaned = text.replace(/```[\s\S]*?```/g, "code block").replace(/[*_`#]+/g, "").trim();
       if (!cleaned) return;
 
-      // 1. Backend ElevenLabs TTS proxy
-      const blob = await requestTtsAudio(cleaned);
-      if (blob) {
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audioRef.current = audio;
-        setIsSpeaking(true);
-        setTtsMode("elevenlabs");
-        const finish = () => {
-          URL.revokeObjectURL(url);
-          if (audioRef.current === audio) {
-            audioRef.current = null;
+      // 1. Optional Backend ElevenLabs TTS proxy (only when explicitly selected)
+      if (voiceEngine === "elevenlabs") {
+        const blob = await requestTtsAudio(cleaned);
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          audioRef.current = audio;
+          setIsSpeaking(true);
+          setTtsMode("elevenlabs");
+          const finish = () => {
+            URL.revokeObjectURL(url);
+            if (audioRef.current === audio) {
+              audioRef.current = null;
+            }
+            setIsSpeaking(false);
+          };
+          audio.onended = finish;
+          audio.onerror = finish;
+          try {
+            await audio.play();
+            return;
+          } catch {
+            finish();
           }
-          setIsSpeaking(false);
-        };
-        audio.onended = finish;
-        audio.onerror = finish;
-        try {
-          await audio.play();
-          return;
-        } catch {
-          finish();
         }
       }
 
-      // 2. Graceful browser speechSynthesis fallback
+      // 2. Original ULTRON System Default voice (browser/OS speechSynthesis)
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         const utterance = new SpeechSynthesisUtterance(cleaned.slice(0, 600));
         utterance.rate = 0.96;
@@ -338,7 +343,7 @@ export function useUltronVoice({
         window.speechSynthesis.speak(utterance);
       }
     },
-    [stopSpeaking, voiceReplyEnabled]
+    [stopSpeaking, voiceEngine, voiceReplyEnabled]
   );
 
   const startRecognition = useCallback(

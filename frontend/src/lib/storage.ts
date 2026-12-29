@@ -4,12 +4,15 @@
  * In Step 2, long-term facts sync to the cloud backend database.
  */
 
+export type VoiceEngine = "system" | "elevenlabs";
+
 export interface UltronSettings {
   displayName: string;
   niche: string;
   preferences: string;
   memoryEnabled: boolean;
   voiceReplyEnabled: boolean;
+  voiceEngine: VoiceEngine;
   wakeWordEnabled: boolean;
   autoSendVoice: boolean;
   backendUrl: string;
@@ -22,6 +25,7 @@ export const DEFAULT_ULTRON_SETTINGS: UltronSettings = {
   preferences: "",
   memoryEnabled: true,
   voiceReplyEnabled: true,
+  voiceEngine: "system",
   wakeWordEnabled: false,
   autoSendVoice: true,
   backendUrl: "",
