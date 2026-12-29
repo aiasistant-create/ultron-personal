@@ -1,0 +1,270 @@
+/**
+ * ULTRON / AMBROSE Frontend API Client.
+ * Supports local FastAPI (127.0.0.1:8000) and future Cloud Backend URL
+ * via NEXT_PUBLIC_API_URL or Settings override.
+ * Never stores or transmits third-party AI API keys from the browser.
+ */
+
+import { loadUltronSettings } from "@/lib/storage";
+
+const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
+function getClientConfig(): { baseUrl: string; headers: Record<string, string> } {
+  const settings = loadUltronSettings();
+  const baseUrl = (settings.backendUrl.trim() || DEFAULT_API_BASE).replace(/\/+$/, "");
+  const headers: Record<string, string> = {};
+  if (settings.accessKey.trim()) {
+    headers["X-Access-Key"] = settings.accessKey.trim();
+  }
+  return { baseUrl, headers };
+}
+
+export interface ProviderStatus {
+  provider: string;
+  is_available: boolean;
+  is_configured: boolean;
+  active_model?: string;
+  available_models: string[];
+  latency_ms?: number;
+  error_detail?: string;
+}
+
+export interface RecommendedModel {
+  name: string;
+  parameters: string;
+  vram_required_mb: number;
+  description: string;
+  fits_vram: boolean;
+}
+
+export interface HardwareInfo {
+  gpu_name?: string;
+  vram_total_mb?: number;
+  vram_free_mb?: number;
+  driver_version?: string;
+  recommended_models: RecommendedModel[];
+}
+
+export interface HealthResponse {
+  status: string;
+  app_name: string;
+  version: string;
+  greeting: string;
+  tagline: string;
+  default_provider: string;
+  cloud_fallback_enabled: boolean;
+  providers: Record<string, ProviderStatus>;
+  hardware: HardwareInfo;
+}
+
+export type ProviderName = "ollama" | "openai" | "gemini";
+
+export interface ChatRequestPayload {
+  message: string;
+  conversation_id?: string;
+  provider?: ProviderName;
+  model?: string;
+  allow_cloud_fallback?: boolean;
+  memory_enabled?: boolean;
+  user_name?: string;
+}
+
+export interface ChatResponsePayload {
+  conversation_id: string;
+  message: string;
+  provider_used: string;
+  model_used: string;
+  response_time_ms: number;
+  tools_used?: string[];
+  timestamp: string;
+}
+
+export interface MemoryFact {
+  key: string;
+  value: string;
+  updated_at?: string;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  created_at?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  conversation_id: string;
+  sender: "user" | "assistant" | "system";
+  content: string;
+  provider_used?: string;
+  model_used?: string;
+  tools_used?: string[];
+  created_at: string;
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/health`, { cache: "no-store", headers });
+  if (!res.ok) {
+    throw new Error(`Health check failed: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchHardware(): Promise<HardwareInfo> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/health/hardware`, { cache: "no-store", headers });
+  if (!res.ok) {
+    throw new Error(`Hardware query failed: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function postChatMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Chat request failed: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchConversations(): Promise<ConversationSummary[]> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/conversations`, { cache: "no-store", headers });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch conversations: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchConversationMessages(
+  conversationId: string
+): Promise<{ conversation: ConversationSummary; messages: MessageRecord[] }> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/conversations/${conversationId}`, {
+    cache: "no-store",
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to load conversation: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/conversations/${conversationId}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to delete conversation: HTTP ${res.status}`);
+  }
+}
+
+/**
+ * Optional backend ElevenLabs TTS proxy (activated in Step 2 once ELEVENLABS_KEY is configured).
+ * Returns null gracefully when backend voice endpoint is not yet available so caller can
+ * fall back to browser speechSynthesis without throwing.
+ */
+export async function requestTtsAudio(text: string): Promise<Blob | null> {
+  try {
+    const { baseUrl, headers } = getClientConfig();
+    const res = await fetch(`${baseUrl}/api/voice/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.startsWith("audio/")) return null;
+    return await res.blob();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMemories(): Promise<MemoryFact[]> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/memory`, { cache: "no-store", headers });
+  if (!res.ok) throw new Error(`Memory fetch failed: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function saveMemoryFact(key: string, value: string): Promise<MemoryFact> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ key, value }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Memory save failed: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function deleteMemoryFact(key: string): Promise<void> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/memory/${encodeURIComponent(key)}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!res.ok) throw new Error(`Memory delete failed: HTTP ${res.status}`);
+}
+
+export async function fetchTasks(): Promise<TaskItem[]> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/tasks?include_done=true`, { cache: "no-store", headers });
+  if (!res.ok) throw new Error(`Tasks fetch failed: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function createTaskItem(title: string): Promise<TaskItem> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Task create failed: HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function toggleTaskItem(taskId: string, done: boolean): Promise<TaskItem> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ done }),
+  });
+  if (!res.ok) throw new Error(`Task update failed: HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function deleteTaskItem(taskId: string): Promise<void> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!res.ok) throw new Error(`Task delete failed: HTTP ${res.status}`);
+}

@@ -1,0 +1,225 @@
+"""Tests for ULTRON Step 3 built-in tools, Gemini schema conversion, and memory/task APIs."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.providers.gemini_provider import _format_gemini_declarations, _sanitize_gemini_schema
+from app.tools.base import RiskLevel, ToolCall
+from app.tools.builtin import build_default_tool_registry
+from app.tools.builtin.calendar_tool import parse_ical_events
+from app.tools.dispatcher import ToolDispatcher, TurnExecutionTracker
+
+
+def test_builtin_registry_all_read_only():
+    registry = build_default_tool_registry()
+    tools = registry.list_tools()
+    names = {t.name for t in tools}
+    assert {
+        "get_daily_briefing",
+        "get_stock_quote",
+        "list_user_memories",
+        "list_user_tasks",
+        "get_youtube_channel_stats",
+        "get_calendar_events",
+    }.issubset(names)
+    assert all(t.risk_level == RiskLevel.READ_ONLY for t in tools)
+
+
+def test_gemini_schema_sanitization():
+    raw = {
+        "title": "StockQuoteArgs",
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "symbol": {
+                "title": "Symbol",
+                "type": "string",
+                "minLength": 1,
+                "description": "Ticker",
+            }
+        },
+        "required": ["symbol"],
+    }
+    cleaned = _sanitize_gemini_schema(raw)
+    assert cleaned["type"] == "OBJECT"
+    assert "title" not in cleaned
+    assert "additionalProperties" not in cleaned
+    assert cleaned["properties"]["symbol"]["type"] == "STRING"
+    assert "title" not in cleaned["properties"]["symbol"]
+    assert "minLength" not in cleaned["properties"]["symbol"]
+
+    decls = _format_gemini_declarations(build_default_tool_registry())
+    assert len(decls) == 6
+    assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
+
+
+@pytest.mark.asyncio
+async def test_daily_briefing_tool_via_dispatcher(async_client):
+    await async_client.post("/api/memory", json={"key": "language", "value": "Hinglish"})
+    await async_client.post("/api/tasks", json={"title": "Record Ultron demo"})
+
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+    res = await dispatcher.dispatch(
+        ToolCall(call_id="c1", name="get_daily_briefing", arguments={}, provider="gemini"),
+        tracker=TurnExecutionTracker(),
+    )
+    assert res.success is True
+    data = json.loads(res.output)
+    assert data["pending_tasks_count"] == 1
+    assert "Record Ultron demo" in data["pending_tasks"]
+    assert data["memory_facts"]["language"] == "Hinglish"
+
+
+@pytest.mark.asyncio
+async def test_stock_quote_tool_mocked_and_invalid_symbol():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    bad = await dispatcher.dispatch(
+        ToolCall(call_id="c-bad", name="get_stock_quote", arguments={"symbol": "NVDA;DROP"}, provider="gemini"),
+        tracker=TurnExecutionTracker(),
+    )
+    assert bad.success is False
+    assert bad.error_code == "INVALID_SYMBOL"
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {
+                        "symbol": "NVDA",
+                        "shortName": "NVIDIA Corp",
+                        "currency": "USD",
+                        "regularMarketPrice": 150.0,
+                        "chartPreviousClose": 145.0,
+                        "regularMarketDayHigh": 152.0,
+                        "regularMarketDayLow": 146.0,
+                    }
+                }
+            ]
+        }
+    }
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.stocks_tool.httpx.AsyncClient", return_value=mock_client):
+        ok = await dispatcher.dispatch(
+            ToolCall(call_id="c-ok", name="get_stock_quote", arguments={"symbol": "nvda"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert ok.success is True
+    payload = json.loads(ok.output)
+    assert payload["symbol"] == "NVDA"
+    assert payload["price"] == 150.0
+    assert payload["change"] == 5.0
+    assert "not financial advice" in payload["disclaimer"].lower()
+
+
+@pytest.mark.asyncio
+async def test_youtube_and_calendar_graceful_when_unconfigured():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    yt = await dispatcher.dispatch(
+        ToolCall(call_id="yt1", name="get_youtube_channel_stats", arguments={}, provider="gemini"),
+        tracker=TurnExecutionTracker(),
+    )
+    assert yt.success is False
+    assert yt.error_code == "NOT_CONFIGURED"
+
+    cal = await dispatcher.dispatch(
+        ToolCall(call_id="cal1", name="get_calendar_events", arguments={}, provider="gemini"),
+        tracker=TurnExecutionTracker(),
+    )
+    assert cal.success is False
+    assert cal.error_code == "NOT_CONFIGURED"
+
+
+def test_parse_ical_events_filters_upcoming():
+    now_utc = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
+    tomorrow = (now_utc + timedelta(days=1)).strftime("%Y%m%dT143000Z")
+    next_year = (now_utc + timedelta(days=90)).strftime("%Y%m%dT100000Z")
+    sample = "\r\n".join(
+        [
+            "BEGIN:VCALENDAR",
+            "BEGIN:VEVENT",
+            f"DTSTART:{tomorrow}",
+            "SUMMARY:Design Review",
+            "LOCATION:Meet",
+            "END:VEVENT",
+            "BEGIN:VEVENT",
+            f"DTSTART:{next_year}",
+            "SUMMARY:Far Future Event",
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ]
+    )
+    parsed = parse_ical_events(sample, now_utc=now_utc, days_ahead=7)
+    assert len(parsed) == 1
+    assert parsed[0]["summary"] == "Design Review"
+    assert parsed[0]["location"] == "Meet"
+
+
+@pytest.mark.asyncio
+async def test_memory_and_tasks_api_crud_and_secret_block(async_client):
+    # Secret rejected from memory
+    bad_mem = await async_client.post(
+        "/api/memory",
+        json={"key": "api", "value": "sk-1234567890abcdefghijklmnop"},
+    )
+    assert bad_mem.status_code == 400
+
+    # Normal memory CRUD
+    save_res = await async_client.post("/api/memory", json={"key": "City", "value": "Pune"})
+    assert save_res.status_code == 200
+    assert save_res.json()["key"] == "city"
+
+    list_res = await async_client.get("/api/memory")
+    assert len(list_res.json()) == 1
+
+    del_res = await async_client.delete("/api/memory/city")
+    assert del_res.status_code == 200
+
+    # Secret rejected from tasks
+    bad_task = await async_client.post(
+        "/api/tasks",
+        json={"title": "password=supersecret123"},
+    )
+    assert bad_task.status_code == 400
+
+    # Normal task CRUD
+    t_res = await async_client.post("/api/tasks", json={"title": "Ship Ultron Step 3"})
+    assert t_res.status_code == 200
+    tid = t_res.json()["id"]
+
+    patch_res = await async_client.patch(f"/api/tasks/{tid}", json={"done": True})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["done"] is True
+
+    del_t = await async_client.delete(f"/api/tasks/{tid}")
+    assert del_t.status_code == 200
+
+
+def test_cloud_config_cors_and_postgres_detection(monkeypatch: pytest.MonkeyPatch):
+    from app.core.config import Settings, get_settings
+    from app.db.session import is_postgres_enabled
+
+    s = Settings(FRONTEND_URL="https://ultron-ai.vercel.app/")
+    assert "https://ultron-ai.vercel.app" in s.effective_cors_origins
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@host/db")
+    try:
+        assert is_postgres_enabled() is True
+    finally:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        get_settings.cache_clear()
+
