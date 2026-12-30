@@ -61,3 +61,58 @@ def collect_client_action(
                 requires_confirmation=True,
             )
         )
+    elif (
+        act_type == "save_memory"
+        and isinstance(parsed_out.get("key"), str)
+        and isinstance(parsed_out.get("value"), str)
+    ):
+        actions.append(
+            ChatAction(
+                type="save_memory",
+                label=str(parsed_out.get("label") or "Save Memory"),
+                key=parsed_out["key"],
+                value=parsed_out["value"],
+            )
+        )
+    elif act_type == "add_task" and isinstance(parsed_out.get("title"), str):
+        actions.append(
+            ChatAction(
+                type="add_task",
+                label=str(parsed_out.get("label") or "Add Task"),
+                title=parsed_out["title"],
+            )
+        )
+    elif act_type == "complete_task" and isinstance(parsed_out.get("task_id"), str):
+        actions.append(
+            ChatAction(
+                type="complete_task",
+                label=str(parsed_out.get("label") or "Complete Task"),
+                task_id=parsed_out["task_id"],
+                title=str(parsed_out.get("title") or ""),
+            )
+        )
+    elif (
+        act_type == "create_file"
+        and isinstance(parsed_out.get("filename"), str)
+        and isinstance(parsed_out.get("content"), str)
+    ):
+        actions.append(
+            ChatAction(
+                type="create_file",
+                label=str(parsed_out.get("label") or "Save File"),
+                filename=parsed_out["filename"],
+                content=parsed_out["content"],
+                open_after_create=bool(parsed_out.get("open_after_create", True)),
+            )
+        )
+    elif act_type == "system_action" and isinstance(parsed_out.get("sys_action"), str):
+        sys_action = parsed_out["sys_action"]
+        actions.append(
+            ChatAction(
+                type="system_action",
+                label=str(parsed_out.get("label") or "System Action"),
+                sys_action=sys_action,
+                text=parsed_out.get("text") if isinstance(parsed_out.get("text"), str) else None,
+                requires_confirmation=sys_action == "lock_screen",
+            )
+        )

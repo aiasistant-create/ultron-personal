@@ -75,7 +75,17 @@ export interface ChatRequestPayload {
 }
 
 export interface ChatActionItem {
-  type: "open_url" | "media_control" | "launch_app" | "install_app" | "store_search";
+  type:
+    | "open_url"
+    | "media_control"
+    | "launch_app"
+    | "install_app"
+    | "store_search"
+    | "save_memory"
+    | "add_task"
+    | "complete_task"
+    | "create_file"
+    | "system_action";
   label: string;
   url?: string;
   command?: string;
@@ -83,6 +93,15 @@ export interface ChatActionItem {
   app_name?: string;
   package_key?: string;
   query?: string;
+  key?: string;
+  value?: string;
+  title?: string;
+  task_id?: string;
+  filename?: string;
+  content?: string;
+  open_after_create?: boolean;
+  sys_action?: string;
+  text?: string;
   requires_confirmation?: boolean;
   status_text?: string;
 }
@@ -105,6 +124,18 @@ export async function openSafeExternalUrl(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+function triggerBrowserDownload(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export async function executeClientAction(
   action: ChatActionItem
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -114,12 +145,67 @@ export async function executeClientAction(
     return { ok: true, detail: `Opened ${action.label}` };
   }
 
+  try {
+    if (action.type === "save_memory" && action.key && action.value) {
+      await saveMemoryFact(action.key, action.value);
+      return { ok: true, detail: `Saved memory '${action.key}'` };
+    }
+    if (action.type === "add_task" && action.title) {
+      await createTaskItem(action.title);
+      return { ok: true, detail: `Added task: ${action.title}` };
+    }
+    if (action.type === "complete_task" && action.task_id) {
+      await toggleTaskItem(action.task_id, true);
+      return { ok: true, detail: `Completed: ${action.title || "Task"}` };
+    }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : "Database update failed.",
+    };
+  }
+
   const win = window as unknown as {
     __TAURI_INTERNALS__?: {
       invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
     };
   };
   const invoke = win.__TAURI_INTERNALS__?.invoke;
+
+  if (action.type === "create_file" && action.filename && action.content) {
+    if (invoke) {
+      try {
+        const res = await invoke("desktop_create_and_open_file", {
+          filename: action.filename,
+          content: action.content,
+          openAfter: action.open_after_create ?? true,
+        });
+        return { ok: true, detail: typeof res === "string" ? res : `Saved ${action.filename}` };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          detail: typeof err === "string" ? err : err instanceof Error ? err.message : "File save failed.",
+        };
+      }
+    }
+    triggerBrowserDownload(action.filename, action.content);
+    return { ok: true, detail: `Downloaded ${action.filename}` };
+  }
+
+  if (
+    action.type === "system_action" &&
+    action.sys_action === "copy_text" &&
+    action.text &&
+    !invoke
+  ) {
+    try {
+      await navigator.clipboard.writeText(action.text);
+      return { ok: true, detail: "Copied to clipboard." };
+    } catch {
+      return { ok: false, detail: "Clipboard permission blocked." };
+    }
+  }
+
   if (!invoke) {
     return { ok: false, detail: "Desktop .exe required for Windows system actions." };
   }
@@ -149,6 +235,13 @@ export async function executeClientAction(
         query: action.query,
       });
       return { ok: true, detail: typeof res === "string" ? res : "Opened Store." };
+    }
+    if (action.type === "system_action" && action.sys_action) {
+      const res = await invoke("desktop_system_action", {
+        sysAction: action.sys_action,
+        text: action.text ?? null,
+      });
+      return { ok: true, detail: typeof res === "string" ? res : "Completed." };
     }
   } catch (err: unknown) {
     return {

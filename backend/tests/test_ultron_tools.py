@@ -29,8 +29,13 @@ def test_builtin_registry_all_read_only():
         "control_desktop_media",
         "launch_desktop_app",
         "request_app_install",
+        "create_document",
+        "desktop_system_action",
         "list_user_memories",
+        "save_user_memory",
         "list_user_tasks",
+        "add_user_task",
+        "complete_user_task",
         "get_youtube_channel_stats",
         "get_calendar_events",
     }.issubset(names)
@@ -61,7 +66,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 15
+    assert len(decls) == 20
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -796,4 +801,114 @@ async def test_openai_provider_supports_custom_base_url_and_tools():
     assert model_used == "openai/gpt-oss-120b"
     assert tools_used == ["get_daily_briefing"]
     assert actions == []
+
+
+@pytest.mark.asyncio
+async def test_document_system_memory_and_task_action_tools(async_client):
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # 1. Reject dangerous file extensions and traversal
+    bad_file = await dispatcher.dispatch(
+        ToolCall(
+            call_id="doc-bad",
+            name="create_document",
+            arguments={"filename": "../../evil.ps1", "content": "echo hi"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert bad_file.success is False
+    assert bad_file.error_code == "INVALID_FILENAME"
+
+    # 2. Valid CSV spreadsheet generation
+    ok_csv = await dispatcher.dispatch(
+        ToolCall(
+            call_id="doc-ok",
+            name="create_document",
+            arguments={"filename": "numbers.csv", "content": "Number,Spelling\n1,One\n2,Two"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert ok_csv.success is True
+    csv_data = json.loads(ok_csv.output)
+    assert csv_data["action"] == "create_file"
+    assert csv_data["filename"] == "numbers.csv"
+
+    # 3. System actions: lock_screen requires confirmation; battery_status does not
+    bat_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="sys-bat",
+            name="desktop_system_action",
+            arguments={"action": "battery_status"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert bat_res.success is True
+    assert json.loads(bat_res.output)["requires_confirmation"] is False
+
+    lock_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="sys-lock",
+            name="desktop_system_action",
+            arguments={"action": "lock_screen"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert lock_res.success is True
+    assert json.loads(lock_res.output)["requires_confirmation"] is True
+
+    # 4. Save memory blocks secrets; accepts preferences
+    sec_mem = await dispatcher.dispatch(
+        ToolCall(
+            call_id="mem-bad",
+            name="save_user_memory",
+            arguments={"key": "token", "value": "sk-abcdefghijklmnopqrstuvwxyz12345"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert sec_mem.success is False
+    assert sec_mem.error_code == "SECRET_BLOCKED"
+
+    ok_mem = await dispatcher.dispatch(
+        ToolCall(
+            call_id="mem-ok",
+            name="save_user_memory",
+            arguments={"key": "coffee", "value": "Black coffee"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert ok_mem.success is True
+    assert json.loads(ok_mem.output)["action"] == "save_memory"
+
+    # 5. Add & Complete task matching
+    await async_client.post("/api/tasks", json={"title": "Buy groceries"})
+    add_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="t-add",
+            name="add_user_task",
+            arguments={"title": "Call Alex at 6 PM"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert add_res.success is True
+    assert json.loads(add_res.output)["action"] == "add_task"
+
+    comp_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="t-comp",
+            name="complete_user_task",
+            arguments={"task_query": "groceries"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert comp_res.success is True
+    assert json.loads(comp_res.output)["action"] == "complete_task"
 

@@ -14,6 +14,10 @@ import {
   AppWindow,
   Download,
   ShieldAlert,
+  FileSpreadsheet,
+  CheckSquare,
+  Bookmark,
+  Cpu,
 } from "lucide-react";
 import { ChatActionItem, MessageRecord, executeClientAction } from "@/lib/api";
 import { UltronCore, CoreState } from "@/components/UltronCore";
@@ -261,10 +265,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                             <ExternalLink className="w-3.5 h-3.5 text-red-400" />
                           ) : act.type === "media_control" ? (
                             <Play className="w-3.5 h-3.5 text-red-400" />
-                          ) : act.type === "install_app" ? (
+                          ) : act.type === "install_app" || (act.type === "system_action" && isConfirm) ? (
                             <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
                           ) : act.type === "store_search" ? (
                             <Download className="w-3.5 h-3.5 text-amber-400" />
+                          ) : act.type === "create_file" ? (
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "save_memory" ? (
+                            <Bookmark className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "add_task" || act.type === "complete_task" ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "system_action" ? (
+                            <Cpu className="w-3.5 h-3.5 text-red-400" />
                           ) : (
                             <AppWindow className="w-3.5 h-3.5 text-red-400" />
                           )}

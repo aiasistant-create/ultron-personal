@@ -1,4 +1,4 @@
-"""Safe Desktop Media, Installed App Launcher & Confirmed Installer Descriptors."""
+"""Safe Desktop Media, Installed App Launcher, File Creator & System Control Descriptors."""
 
 import json
 import re
@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.tools.base import BaseTool, RiskLevel, ToolResult
 
 APP_NAME_PATTERN = re.compile(r"^[A-Za-z0-9\s.+_-]{1,60}$")
+SAFE_FILE_PATTERN = re.compile(r"^[A-Za-z0-9._\- ]{1,60}\.(csv|txt|md|json)$", re.IGNORECASE)
 
 MEDIA_LABELS = {
     "play_pause": "Play / Pause Media",
@@ -19,6 +20,15 @@ MEDIA_LABELS = {
     "volume_up": "Volume Up",
     "volume_down": "Volume Down",
     "mute": "Mute / Unmute Volume",
+}
+
+SYSTEM_ACTION_LABELS = {
+    "battery_status": "Check Battery & RAM",
+    "brightness_up": "Brightness Up",
+    "brightness_down": "Brightness Down",
+    "screenshot": "Take Screenshot",
+    "copy_text": "Copy to Clipboard",
+    "lock_screen": "Confirm Lock PC Screen",
 }
 
 VERIFIED_WINGET_PACKAGES = {
@@ -96,6 +106,52 @@ class InstallAppArgs(BaseModel):
             "Software name to install or download with explicit owner confirmation "
             "(e.g. 'VLC', 'Telegram', 'Discord', 'Zoom', '7-Zip', 'Chrome', 'Python', 'OBS')."
         ),
+    )
+
+
+class CreateDocumentArgs(BaseModel):
+    """Arguments for creating a spreadsheet (.csv) or text/markdown note and opening it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(
+        ...,
+        min_length=5,
+        max_length=64,
+        description=(
+            "Safe file name with extension .csv (opens in Excel), .txt, .md, or .json "
+            "(e.g. 'numbers_1_to_100.csv', 'meeting_notes.md')."
+        ),
+    )
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=65536,
+        description="Complete text or CSV rows to write into the file.",
+    )
+    open_after_create: bool = Field(
+        default=True,
+        description="Open the generated file right away in Excel/Notepad on Desktop.",
+    )
+
+
+class SystemActionArgs(BaseModel):
+    """Arguments for running a safe Windows system inspection or utility action."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "battery_status",
+        "brightness_up",
+        "brightness_down",
+        "screenshot",
+        "copy_text",
+        "lock_screen",
+    ] = Field(..., description="Allowlisted Windows system action.")
+    text: str = Field(
+        default="",
+        max_length=8000,
+        description="Text content to copy when action is 'copy_text'.",
     )
 
 
@@ -212,6 +268,87 @@ class InstallAppTool(BaseTool):
                 "requires_confirmation": True,
             }
 
+        return ToolResult(
+            tool_name=self.name,
+            call_id=call_id,
+            success=True,
+            output=json.dumps(payload, ensure_ascii=False),
+            execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+        )
+
+
+class CreateDocumentTool(BaseTool):
+    """Generate a real .csv spreadsheet (Excel-ready), .txt, .md, or .json file and open it."""
+
+    name = "create_document"
+    description = (
+        "Create a real .csv spreadsheet (opens directly in Microsoft Excel with rows/columns), "
+        ".txt note, .md, or .json file in Documents\\ULTRON and optionally open it immediately. "
+        "Use this whenever the user asks to create an Excel sheet, table, list, or notes file."
+    )
+    risk_level = RiskLevel.READ_ONLY
+    args_schema = CreateDocumentArgs
+    timeout_seconds = 3.0
+
+    async def run(self, args: BaseModel, call_id: str) -> ToolResult:
+        start = time.perf_counter()
+        raw_name = args.filename.strip().replace("/", "_").replace("\\", "_")
+        if ".." in raw_name or not SAFE_FILE_PATTERN.match(raw_name):
+            return ToolResult(
+                tool_name=self.name,
+                call_id=call_id,
+                success=False,
+                output="Filename must be a clean name ending in .csv, .txt, .md, or .json.",
+                error_code="INVALID_FILENAME",
+                execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+            )
+        payload = {
+            "action": "create_file",
+            "filename": raw_name,
+            "content": args.content,
+            "open_after_create": args.open_after_create,
+            "label": f"Save & Open {raw_name}" if args.open_after_create else f"Save {raw_name}",
+        }
+        return ToolResult(
+            tool_name=self.name,
+            call_id=call_id,
+            success=True,
+            output=json.dumps(payload, ensure_ascii=False),
+            execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+        )
+
+
+class DesktopSystemActionTool(BaseTool):
+    """Run safe Windows laptop actions (battery/RAM, brightness, screenshot, clipboard, lock)."""
+
+    name = "desktop_system_action"
+    description = (
+        "Perform safe Windows system actions in ULTRON Desktop: check battery/RAM ('battery_status'), "
+        "adjust screen brightness ('brightness_up'/'brightness_down'), take a screenshot ('screenshot'), "
+        "copy text to clipboard ('copy_text'), or lock screen with confirmation ('lock_screen')."
+    )
+    risk_level = RiskLevel.READ_ONLY
+    args_schema = SystemActionArgs
+    timeout_seconds = 3.0
+
+    async def run(self, args: BaseModel, call_id: str) -> ToolResult:
+        start = time.perf_counter()
+        if args.action == "copy_text" and not args.text.strip():
+            return ToolResult(
+                tool_name=self.name,
+                call_id=call_id,
+                success=False,
+                output="Provide non-empty text for copy_text.",
+                error_code="EMPTY_TEXT",
+                execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+            )
+        payload = {
+            "action": "system_action",
+            "sys_action": args.action,
+            "text": args.text if args.action == "copy_text" else None,
+            "requires_confirmation": args.action == "lock_screen",
+            "label": SYSTEM_ACTION_LABELS[args.action],
+        }
         return ToolResult(
             tool_name=self.name,
             call_id=call_id,

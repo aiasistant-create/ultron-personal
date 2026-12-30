@@ -47,9 +47,20 @@ class ChatRequest(BaseModel):
 
 
 class ChatAction(BaseModel):
-    """Structured safe client-side UI action (URL, media keys, installed app, confirmed install)."""
+    """Structured safe client-side UI action (URL, media, apps, files, memory/tasks, system)."""
 
-    type: Literal["open_url", "media_control", "launch_app", "install_app", "store_search"]
+    type: Literal[
+        "open_url",
+        "media_control",
+        "launch_app",
+        "install_app",
+        "store_search",
+        "save_memory",
+        "add_task",
+        "complete_task",
+        "create_file",
+        "system_action",
+    ]
     label: str
     url: str | None = None
     command: str | None = None
@@ -57,6 +68,15 @@ class ChatAction(BaseModel):
     app_name: str | None = None
     package_key: str | None = None
     query: str | None = None
+    key: str | None = None
+    value: str | None = None
+    title: str | None = None
+    task_id: str | None = None
+    filename: str | None = None
+    content: str | None = None
+    open_after_create: bool = True
+    sys_action: str | None = None
+    text: str | None = None
     requires_confirmation: bool = False
 
 

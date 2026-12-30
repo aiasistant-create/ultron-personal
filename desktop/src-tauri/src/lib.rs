@@ -13,6 +13,8 @@ mod win_controls {
     const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const SW_SHOWNORMAL: i32 = 1;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const CF_UNICODETEXT: u32 = 13;
 
     const VK_VOLUME_MUTE: u8 = 0xAD;
     const VK_VOLUME_DOWN: u8 = 0xAE;
@@ -21,9 +23,47 @@ mod win_controls {
     const VK_MEDIA_PREV_TRACK: u8 = 0xB1;
     const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
 
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+        fn LockWorkStation() -> i32;
+        fn OpenClipboard(hwnd: usize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: usize) -> usize;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> usize;
+        fn GlobalLock(h_mem: usize) -> *mut u16;
+        fn GlobalUnlock(h_mem: usize) -> i32;
+        fn GlobalFree(h_mem: usize) -> usize;
     }
 
     #[link(name = "shell32")]
@@ -360,6 +400,174 @@ mod win_controls {
         shell_open(&uri)?;
         Ok(format!("Opened Microsoft Store search for '{trimmed}'."))
     }
+
+    pub fn create_and_open_file(
+        filename: &str,
+        content: &str,
+        open_after: bool,
+    ) -> Result<String, String> {
+        let trimmed = filename.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 64
+            || trimmed.contains("..")
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+        {
+            return Err("Invalid file name.".to_string());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let allowed_ext = lower.ends_with(".csv")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".md")
+            || lower.ends_with(".json");
+        if !allowed_ext {
+            return Err("Only .csv, .txt, .md, and .json documents are permitted.".to_string());
+        }
+        if content.len() > 65536 {
+            return Err("Document content exceeds 64 KB limit.".to_string());
+        }
+
+        let home = std::env::var_os("USERPROFILE").ok_or("USERPROFILE not found")?;
+        let base_dir = PathBuf::from(home).join("Documents").join("ULTRON");
+        fs::create_dir_all(&base_dir).map_err(|e| format!("Failed creating ULTRON folder: {e}"))?;
+
+        let target_path = base_dir.join(trimmed);
+        let mut bytes: Vec<u8> = Vec::new();
+        if lower.ends_with(".csv") {
+            // UTF-8 BOM so Microsoft Excel opens columns and Unicode cleanly
+            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        bytes.extend_from_slice(content.as_bytes());
+        fs::write(&target_path, &bytes).map_err(|e| format!("Failed writing file: {e}"))?;
+
+        let canon = fs::canonicalize(&target_path).map_err(|e| e.to_string())?;
+        let canon_base = fs::canonicalize(&base_dir).map_err(|e| e.to_string())?;
+        if !canon.starts_with(&canon_base) {
+            return Err("Path validation failed.".to_string());
+        }
+        let clean_path = strip_verbatim_prefix(&canon);
+        if open_after {
+            shell_open(&clean_path)?;
+        }
+        Ok(format!("Saved to {clean_path}"))
+    }
+
+    fn copy_to_windows_clipboard(text: &str) -> Result<String, String> {
+        let wide = to_wide_null(text);
+        let byte_len = wide.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(0) == 0 {
+                return Err("Could not open Windows clipboard.".to_string());
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem == 0 {
+                CloseClipboard();
+                return Err("Clipboard allocation failed.".to_string());
+            }
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("Clipboard lock failed.".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            GlobalUnlock(hmem);
+            if SetClipboardData(CF_UNICODETEXT, hmem) == 0 {
+                GlobalFree(hmem);
+                CloseClipboard();
+                return Err("Failed setting clipboard text.".to_string());
+            }
+            CloseClipboard();
+        }
+        Ok("Copied text to Windows clipboard.".to_string())
+    }
+
+    fn get_battery_and_ram_summary() -> Result<String, String> {
+        let mut pwr = SystemPowerStatus {
+            ac_line_status: 255,
+            battery_flag: 0,
+            battery_life_percent: 255,
+            system_status_flag: 0,
+            battery_life_time: 0,
+            battery_full_life_time: 0,
+        };
+        let mut mem = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        let pwr_ok = unsafe { GetSystemPowerStatus(&mut pwr as *mut SystemPowerStatus) } != 0;
+        let mem_ok = unsafe { GlobalMemoryStatusEx(&mut mem as *mut MemoryStatusEx) } != 0;
+
+        let bat_str = if pwr_ok && pwr.battery_life_percent <= 100 {
+            let ac = match pwr.ac_line_status {
+                1 => "Plugged in",
+                0 => "On Battery",
+                _ => "Unknown",
+            };
+            format!("Battery: {}% ({ac})", pwr.battery_life_percent)
+        } else {
+            "Battery: AC / N/A".to_string()
+        };
+
+        let ram_str = if mem_ok && mem.ull_total_phys > 0 {
+            let total_gb = mem.ull_total_phys as f64 / (1024.0 * 1024.0 * 1024.0);
+            let used_gb = (mem.ull_total_phys - mem.ull_avail_phys) as f64 / (1024.0 * 1024.0 * 1024.0);
+            format!("RAM: {used_gb:.1} / {total_gb:.1} GB ({}%)", mem.dw_memory_load)
+        } else {
+            "RAM: unavailable".to_string()
+        };
+
+        Ok(format!("{bat_str} • {ram_str}"))
+    }
+
+    fn adjust_brightness(delta: i32) -> Result<String, String> {
+        let script = if delta >= 0 {
+            "$b=(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness).CurrentBrightness; $n=[Math]::Min(100,$b+15); (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1,$n); $n"
+        } else {
+            "$b=(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness).CurrentBrightness; $n=[Math]::Max(10,$b-15); (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1,$n); $n"
+        };
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(format!("Display brightness set to {val}%"))
+        } else {
+            Err("Brightness adjustment is not supported on this display.".to_string())
+        }
+    }
+
+    pub fn system_action(action: &str, text: Option<&str>) -> Result<String, String> {
+        match action {
+            "battery_status" => get_battery_and_ram_summary(),
+            "brightness_up" => adjust_brightness(15),
+            "brightness_down" => adjust_brightness(-15),
+            "screenshot" => {
+                shell_open("ms-screenclip:")?;
+                Ok("Opened Windows Snipping Tool.".to_string())
+            }
+            "copy_text" => copy_to_windows_clipboard(text.unwrap_or("")),
+            "lock_screen" => {
+                let res = unsafe { LockWorkStation() };
+                if res != 0 {
+                    Ok("PC screen locked.".to_string())
+                } else {
+                    Err("Failed to lock screen.".to_string())
+                }
+            }
+            _ => Err(format!("Unsupported system action: {action}")),
+        }
+    }
 }
 
 #[tauri::command]
@@ -428,6 +636,44 @@ async fn desktop_store_search(query: String) -> Result<String, String> {
     }
 }
 
+#[tauri::command]
+async fn desktop_create_and_open_file(
+    filename: String,
+    content: String,
+    open_after: bool,
+) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            win_controls::create_and_open_file(&filename, &content, open_after)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (filename, content, open_after);
+        Err("Local file creation is only supported on Windows.".to_string())
+    }
+}
+
+#[tauri::command]
+async fn desktop_system_action(sys_action: String, text: Option<String>) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            win_controls::system_action(&sys_action, text.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (sys_action, text);
+        Err("Windows system actions are only supported on Windows.".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -436,7 +682,9 @@ pub fn run() {
             desktop_media_control,
             desktop_launch_app,
             desktop_install_app,
-            desktop_store_search
+            desktop_store_search,
+            desktop_create_and_open_file,
+            desktop_system_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running AMBROSE desktop application");

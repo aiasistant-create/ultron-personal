@@ -9,12 +9,20 @@ from app.tools.builtin.currency_tool import GetCurrencyRateTool
 from app.tools.builtin.datetime_briefing import GetDailyBriefingTool
 from app.tools.builtin.desktop_control_tool import (
     ControlDesktopMediaTool,
+    CreateDocumentTool,
+    DesktopSystemActionTool,
     InstallAppTool,
     LaunchDesktopAppTool,
 )
 from app.tools.builtin.dictionary_tool import DefineWordTool
 from app.tools.builtin.knowledge_tool import SearchKnowledgeTool
-from app.tools.builtin.memory_tasks_tools import ListUserMemoriesTool, ListUserTasksTool
+from app.tools.builtin.memory_tasks_tools import (
+    AddUserTaskTool,
+    CompleteUserTaskTool,
+    ListUserMemoriesTool,
+    ListUserTasksTool,
+    SaveUserMemoryTool,
+)
 from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
 from app.tools.builtin.weather_tool import GetWeatherTool
@@ -37,8 +45,13 @@ def build_default_tool_registry() -> ToolRegistry:
     registry.register(ControlDesktopMediaTool())
     registry.register(LaunchDesktopAppTool())
     registry.register(InstallAppTool())
+    registry.register(CreateDocumentTool())
+    registry.register(DesktopSystemActionTool())
     registry.register(ListUserMemoriesTool())
+    registry.register(SaveUserMemoryTool())
     registry.register(ListUserTasksTool())
+    registry.register(AddUserTaskTool())
+    registry.register(CompleteUserTaskTool())
     registry.register(GetYouTubeChannelStatsTool())
     registry.register(GetCalendarEventsTool())
     return registry
