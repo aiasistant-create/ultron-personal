@@ -1,12 +1,15 @@
-"""Safe Allowlisted Desktop Media & App Control Descriptors (Client-Executed in Tauri)."""
+"""Safe Desktop Media, Installed App Launcher & Confirmed Installer Descriptors."""
 
 import json
+import re
 import time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.tools.base import BaseTool, RiskLevel, ToolResult
+
+APP_NAME_PATTERN = re.compile(r"^[A-Za-z0-9\s.+_-]{1,60}$")
 
 MEDIA_LABELS = {
     "play_pause": "Play / Pause Media",
@@ -18,14 +21,26 @@ MEDIA_LABELS = {
     "mute": "Mute / Unmute Volume",
 }
 
-APP_LABELS = {
-    "calculator": "Open Calculator",
-    "notepad": "Open Notepad",
-    "paint": "Open Paint",
-    "explorer": "Open File Explorer",
-    "settings": "Open Windows Settings",
-    "spotify": "Open Spotify App",
-    "vscode": "Open VS Code",
+VERIFIED_WINGET_PACKAGES = {
+    "vlc": ("vlc", "VLC Media Player"),
+    "vlc media player": ("vlc", "VLC Media Player"),
+    "chrome": ("chrome", "Google Chrome"),
+    "google chrome": ("chrome", "Google Chrome"),
+    "telegram": ("telegram", "Telegram Desktop"),
+    "discord": ("discord", "Discord"),
+    "zoom": ("zoom", "Zoom Workplace"),
+    "7zip": ("7zip", "7-Zip"),
+    "7-zip": ("7zip", "7-Zip"),
+    "notepad++": ("notepad++", "Notepad++"),
+    "vscode": ("vscode", "Visual Studio Code"),
+    "vs code": ("vscode", "Visual Studio Code"),
+    "visual studio code": ("vscode", "Visual Studio Code"),
+    "obs": ("obs", "OBS Studio"),
+    "obs studio": ("obs", "OBS Studio"),
+    "git": ("git", "Git"),
+    "python": ("python", "Python 3.12"),
+    "spotify": ("spotify", "Spotify"),
+    "brave": ("brave", "Brave Browser"),
 }
 
 
@@ -52,19 +67,36 @@ class MediaControlArgs(BaseModel):
 
 
 class LaunchAppArgs(BaseModel):
-    """Arguments for launching an allowlisted harmless desktop application."""
+    """Arguments for launching an installed Windows application."""
 
     model_config = ConfigDict(extra="forbid")
 
-    app_name: Literal[
-        "calculator",
-        "notepad",
-        "paint",
-        "explorer",
-        "settings",
-        "spotify",
-        "vscode",
-    ] = Field(..., description="Allowlisted desktop application identifier.")
+    app_name: str = Field(
+        ...,
+        min_length=1,
+        max_length=60,
+        description=(
+            "Name of any installed Windows app or Start Menu shortcut "
+            "(e.g. 'chrome', 'excel', 'word', 'whatsapp', 'notepad++', "
+            "'calculator', 'spotify', 'vscode', 'terminal', 'settings')."
+        ),
+    )
+
+
+class InstallAppArgs(BaseModel):
+    """Arguments for requesting a confirmed Windows app install or Microsoft Store search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app_name: str = Field(
+        ...,
+        min_length=2,
+        max_length=60,
+        description=(
+            "Software name to install or download with explicit owner confirmation "
+            "(e.g. 'VLC', 'Telegram', 'Discord', 'Zoom', '7-Zip', 'Chrome', 'Python', 'OBS')."
+        ),
+    )
 
 
 class ControlDesktopMediaTool(BaseTool):
@@ -98,12 +130,13 @@ class ControlDesktopMediaTool(BaseTool):
 
 
 class LaunchDesktopAppTool(BaseTool):
-    """Dispatch a safe allowlisted desktop application launch action to the Tauri shell."""
+    """Dispatch an installed Windows Start Menu or built-in app launch action to Tauri."""
 
     name = "launch_desktop_app"
     description = (
-        "Launch a safe allowlisted local Windows application inside the ULTRON Desktop app: "
-        "calculator, notepad, paint, explorer, settings, spotify, or vscode."
+        "Open any installed application on the owner's Windows PC (built-in tools like calculator, "
+        "notepad, settings, terminal, or Start Menu apps like Chrome, Excel, Word, PowerPoint, "
+        "Notepad++, WhatsApp, Spotify, VS Code, VLC). Desktop .exe only."
     )
     risk_level = RiskLevel.READ_ONLY
     args_schema = LaunchAppArgs
@@ -111,11 +144,74 @@ class LaunchDesktopAppTool(BaseTool):
 
     async def run(self, args: BaseModel, call_id: str) -> ToolResult:
         start = time.perf_counter()
+        clean_name = " ".join(args.app_name.strip().split())
+        if not APP_NAME_PATTERN.match(clean_name):
+            return ToolResult(
+                tool_name=self.name,
+                call_id=call_id,
+                success=False,
+                output="Invalid application name format.",
+                error_code="INVALID_APP_NAME",
+                execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+            )
         payload = {
             "action": "launch_app",
-            "app_name": args.app_name,
-            "label": APP_LABELS[args.app_name],
+            "app_name": clean_name.lower(),
+            "label": f"Open {clean_name}",
         }
+        return ToolResult(
+            tool_name=self.name,
+            call_id=call_id,
+            success=True,
+            output=json.dumps(payload, ensure_ascii=False),
+            execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+        )
+
+
+class InstallAppTool(BaseTool):
+    """Prepare a confirmation-gated Windows app install (WinGet) or Microsoft Store search."""
+
+    name = "request_app_install"
+    description = (
+        "Prepare a confirmation-required software install (via verified WinGet packages) or "
+        "Microsoft Store search when the owner asks to install or download an app on Windows. "
+        "Never auto-installs silently; always displays a confirmation button first."
+    )
+    risk_level = RiskLevel.READ_ONLY
+    args_schema = InstallAppArgs
+    timeout_seconds = 3.0
+
+    async def run(self, args: BaseModel, call_id: str) -> ToolResult:
+        start = time.perf_counter()
+        clean_name = " ".join(args.app_name.strip().split())
+        if not APP_NAME_PATTERN.match(clean_name):
+            return ToolResult(
+                tool_name=self.name,
+                call_id=call_id,
+                success=False,
+                output="Invalid software name format.",
+                error_code="INVALID_APP_NAME",
+                execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
+            )
+
+        lookup = clean_name.lower()
+        pkg = VERIFIED_WINGET_PACKAGES.get(lookup)
+        if pkg:
+            pkg_key, display_name = pkg
+            payload = {
+                "action": "install_app",
+                "package_key": pkg_key,
+                "label": f"Confirm Install: {display_name}",
+                "requires_confirmation": True,
+            }
+        else:
+            payload = {
+                "action": "store_search",
+                "query": clean_name,
+                "label": f"Search '{clean_name}' in Microsoft Store",
+                "requires_confirmation": True,
+            }
+
         return ToolResult(
             tool_name=self.name,
             call_id=call_id,

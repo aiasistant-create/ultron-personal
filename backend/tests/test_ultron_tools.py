@@ -26,6 +26,7 @@ def test_builtin_registry_all_read_only():
         "open_web_url",
         "control_desktop_media",
         "launch_desktop_app",
+        "request_app_install",
         "list_user_memories",
         "list_user_tasks",
         "get_youtube_channel_stats",
@@ -58,7 +59,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 12
+    assert len(decls) == 13
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -631,31 +632,62 @@ async def test_desktop_media_and_launch_app_allowlist():
     assert m_data["command"] == "volume_up"
     assert m_data["steps"] == 5
 
-    # Arbitrary unallowlisted app rejected by schema validation
+    # Unsafe shell-injection app name rejected by pattern check
     bad_app = await dispatcher.dispatch(
         ToolCall(
             call_id="app-bad",
             name="launch_desktop_app",
-            arguments={"app_name": "powershell"},
+            arguments={"app_name": "calc && del *"},
             provider="gemini",
         ),
         tracker=TurnExecutionTracker(),
     )
     assert bad_app.success is False
-    assert bad_app.error_code == "ARGUMENT_VALIDATION_ERROR"
+    assert bad_app.error_code == "INVALID_APP_NAME"
 
-    # Allowlisted app accepted
-    ok_app = await dispatcher.dispatch(
+    # Any installed Start Menu app name accepted safely
+    chrome_app = await dispatcher.dispatch(
         ToolCall(
-            call_id="app-ok",
+            call_id="app-chrome",
             name="launch_desktop_app",
-            arguments={"app_name": "calculator"},
+            arguments={"app_name": "Google Chrome"},
             provider="gemini",
         ),
         tracker=TurnExecutionTracker(),
     )
-    assert ok_app.success is True
-    app_data = json.loads(ok_app.output)
-    assert app_data["action"] == "launch_app"
-    assert app_data["app_name"] == "calculator"
+    assert chrome_app.success is True
+    chrome_data = json.loads(chrome_app.output)
+    assert chrome_data["action"] == "launch_app"
+    assert chrome_data["app_name"] == "google chrome"
+
+    # Verified WinGet package install always requires explicit confirmation
+    vlc_install = await dispatcher.dispatch(
+        ToolCall(
+            call_id="inst-vlc",
+            name="request_app_install",
+            arguments={"app_name": "VLC"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert vlc_install.success is True
+    vlc_data = json.loads(vlc_install.output)
+    assert vlc_data["action"] == "install_app"
+    assert vlc_data["package_key"] == "vlc"
+    assert vlc_data["requires_confirmation"] is True
+
+    # Unknown app routes safely to Microsoft Store search with confirmation
+    store_req = await dispatcher.dispatch(
+        ToolCall(
+            call_id="inst-store",
+            name="request_app_install",
+            arguments={"app_name": "Notion"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert store_req.success is True
+    store_data = json.loads(store_req.output)
+    assert store_data["action"] == "store_search"
+    assert store_data["requires_confirmation"] is True
 

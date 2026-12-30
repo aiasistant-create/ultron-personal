@@ -47,14 +47,17 @@ class ChatRequest(BaseModel):
 
 
 class ChatAction(BaseModel):
-    """Structured safe client-side UI action (URL launch, media keys, allowlisted app)."""
+    """Structured safe client-side UI action (URL, media keys, installed app, confirmed install)."""
 
-    type: Literal["open_url", "media_control", "launch_app"]
+    type: Literal["open_url", "media_control", "launch_app", "install_app", "store_search"]
     label: str
     url: str | None = None
     command: str | None = None
     steps: int | None = None
     app_name: str | None = None
+    package_key: str | None = None
+    query: str | None = None
+    requires_confirmation: bool = False
 
 
 class ChatResponse(BaseModel):

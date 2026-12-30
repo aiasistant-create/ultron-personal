@@ -412,6 +412,28 @@ class GeminiProvider(LLMProvider):
                                     app_name=parsed_out["app_name"],
                                 )
                             )
+                        elif act_type == "install_app" and isinstance(
+                            parsed_out.get("package_key"), str
+                        ):
+                            actions.append(
+                                ChatAction(
+                                    type="install_app",
+                                    label=str(parsed_out.get("label") or "Confirm Install"),
+                                    package_key=parsed_out["package_key"],
+                                    requires_confirmation=True,
+                                )
+                            )
+                        elif act_type == "store_search" and isinstance(
+                            parsed_out.get("query"), str
+                        ):
+                            actions.append(
+                                ChatAction(
+                                    type="store_search",
+                                    label=str(parsed_out.get("label") or "Search Microsoft Store"),
+                                    query=parsed_out["query"],
+                                    requires_confirmation=True,
+                                )
+                            )
                     fn_responses.append(
                         {
                             "functionResponse": {

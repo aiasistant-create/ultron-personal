@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   User,
   Sparkles,
@@ -12,8 +12,10 @@ import {
   ExternalLink,
   Play,
   AppWindow,
+  Download,
+  ShieldAlert,
 } from "lucide-react";
-import { MessageRecord, executeClientAction } from "@/lib/api";
+import { ChatActionItem, MessageRecord, executeClientAction } from "@/lib/api";
 import { UltronCore, CoreState } from "@/components/UltronCore";
 
 interface ChatWindowProps {
@@ -65,6 +67,19 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   onQuickPrompt,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const [actionStatus, setActionStatus] = useState<Record<string, string>>({});
+
+  const handleRunAction = async (key: string, act: ChatActionItem) => {
+    setActionStatus((prev) => ({
+      ...prev,
+      [key]: act.type === "install_app" ? "Installing via WinGet..." : "Running...",
+    }));
+    const res = await executeClientAction(act);
+    setActionStatus((prev) => ({
+      ...prev,
+      [key]: res.detail || (res.ok ? "Done" : "Desktop .exe required"),
+    }));
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -226,24 +241,46 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </div>
 
               {!isUser && msg.actions && msg.actions.length > 0 && (
-                <div className="flex flex-wrap gap-2 mt-2.5 pt-2 border-t border-red-950/50">
-                  {msg.actions.map((act, idx) => (
-                    <button
-                      key={`${act.type}-${act.label}-${idx}`}
-                      type="button"
-                      onClick={() => void executeClientAction(act)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-500/40 bg-red-950/60 hover:bg-red-900/70 text-red-100 text-xs font-mono transition"
-                    >
-                      {act.type === "open_url" ? (
-                        <ExternalLink className="w-3.5 h-3.5 text-red-400" />
-                      ) : act.type === "media_control" ? (
-                        <Play className="w-3.5 h-3.5 text-red-400" />
-                      ) : (
-                        <AppWindow className="w-3.5 h-3.5 text-red-400" />
-                      )}
-                      <span>{act.label}</span>
-                    </button>
-                  ))}
+                <div className="flex flex-col gap-1.5 mt-2.5 pt-2 border-t border-red-950/50">
+                  <div className="flex flex-wrap gap-2">
+                    {msg.actions.map((act, idx) => {
+                      const actionKey = `${msg.id}-${idx}`;
+                      const isConfirm = Boolean(act.requires_confirmation);
+                      return (
+                        <button
+                          key={actionKey}
+                          type="button"
+                          onClick={() => void handleRunAction(actionKey, act)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono transition ${
+                            isConfirm
+                              ? "border-amber-500/50 bg-amber-950/60 hover:bg-amber-900/70 text-amber-100"
+                              : "border-red-500/40 bg-red-950/60 hover:bg-red-900/70 text-red-100"
+                          }`}
+                        >
+                          {act.type === "open_url" ? (
+                            <ExternalLink className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "media_control" ? (
+                            <Play className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "install_app" ? (
+                            <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                          ) : act.type === "store_search" ? (
+                            <Download className="w-3.5 h-3.5 text-amber-400" />
+                          ) : (
+                            <AppWindow className="w-3.5 h-3.5 text-red-400" />
+                          )}
+                          <span>{act.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {msg.actions.some((_, idx) => Boolean(actionStatus[`${msg.id}-${idx}`])) && (
+                    <div className="text-[11px] font-mono text-slate-300">
+                      {msg.actions
+                        .map((_, idx) => actionStatus[`${msg.id}-${idx}`])
+                        .filter(Boolean)
+                        .join(" • ")}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

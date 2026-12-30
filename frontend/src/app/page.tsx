@@ -145,7 +145,10 @@ export default function UltronDashboard() {
         onAssistantReply?.(res.message);
         if (res.actions && res.actions.length > 0) {
           for (const act of res.actions) {
-            void executeClientAction(act);
+            // Never auto-run confirmation-gated installs/downloads without explicit click
+            if (!act.requires_confirmation) {
+              void executeClientAction(act);
+            }
           }
         }
       } catch (err: unknown) {

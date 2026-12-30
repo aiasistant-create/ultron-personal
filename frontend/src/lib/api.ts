@@ -75,12 +75,15 @@ export interface ChatRequestPayload {
 }
 
 export interface ChatActionItem {
-  type: "open_url" | "media_control" | "launch_app";
+  type: "open_url" | "media_control" | "launch_app" | "install_app" | "store_search";
   label: string;
   url?: string;
   command?: string;
   steps?: number;
   app_name?: string;
+  package_key?: string;
+  query?: string;
+  requires_confirmation?: boolean;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -101,11 +104,13 @@ export async function openSafeExternalUrl(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-export async function executeClientAction(action: ChatActionItem): Promise<void> {
-  if (typeof window === "undefined") return;
+export async function executeClientAction(
+  action: ChatActionItem
+): Promise<{ ok: boolean; detail?: string }> {
+  if (typeof window === "undefined") return { ok: false };
   if (action.type === "open_url" && action.url) {
     await openSafeExternalUrl(action.url);
-    return;
+    return { ok: true };
   }
 
   const win = window as unknown as {
@@ -114,26 +119,43 @@ export async function executeClientAction(action: ChatActionItem): Promise<void>
     };
   };
   const invoke = win.__TAURI_INTERNALS__?.invoke;
-  if (!invoke) return;
+  if (!invoke) {
+    return { ok: false, detail: "Desktop .exe required for Windows system actions." };
+  }
 
-  if (action.type === "media_control" && action.command) {
-    try {
-      await invoke("desktop_media_control", {
+  try {
+    if (action.type === "media_control" && action.command) {
+      const res = await invoke("desktop_media_control", {
         command: action.command,
         steps: action.steps ?? 4,
       });
-    } catch {
-      // Ignore gracefully if native invoke fails
+      return { ok: true, detail: typeof res === "string" ? res : undefined };
     }
-  } else if (action.type === "launch_app" && action.app_name) {
-    try {
-      await invoke("desktop_launch_app", {
+    if (action.type === "launch_app" && action.app_name) {
+      const res = await invoke("desktop_launch_app", {
         target: action.app_name,
       });
-    } catch {
-      // Ignore gracefully if app binary is missing
+      return { ok: true, detail: typeof res === "string" ? res : undefined };
     }
+    if (action.type === "install_app" && action.package_key) {
+      const res = await invoke("desktop_install_app", {
+        target: action.package_key,
+      });
+      return { ok: true, detail: typeof res === "string" ? res : "Installed." };
+    }
+    if (action.type === "store_search" && action.query) {
+      const res = await invoke("desktop_store_search", {
+        query: action.query,
+      });
+      return { ok: true, detail: typeof res === "string" ? res : "Opened Store." };
+    }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      detail: typeof err === "string" ? err : err instanceof Error ? err.message : "Action failed.",
+    };
   }
+  return { ok: false };
 }
 
 export interface ChatResponsePayload {
