@@ -411,3 +411,41 @@ async def test_weather_currency_and_news_tools_mocked():
     assert n_data["count"] == 1
     assert n_data["headlines"][0]["title"] == "AI Breakthrough"
 
+
+@pytest.mark.asyncio
+async def test_gemini_retries_on_503_with_flash_latest_fallback():
+    from app.core.config import get_settings
+    from app.providers.gemini_provider import GeminiProvider
+    from app.schemas.chat import ChatMessage
+
+    settings = get_settings()
+    settings.GEMINI_ENABLED = True
+    settings.GEMINI_API_KEY = "test-key"
+
+    res_503 = MagicMock()
+    res_503.status_code = 503
+    res_503.text = "Service Unavailable"
+
+    res_200 = MagicMock()
+    res_200.status_code = 200
+    res_200.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "Recovered response, Sir."}]}}]
+    }
+
+    mock_client = AsyncMock()
+    mock_client.post.side_effect = [res_503, res_200]
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    try:
+        with patch("app.providers.gemini_provider.httpx.AsyncClient", return_value=mock_client):
+            text, used_model = await GeminiProvider().generate_response(
+                [ChatMessage(role="user", content="Hello")]
+            )
+        assert text == "Recovered response, Sir."
+        assert used_model == "gemini-flash-latest"
+        assert mock_client.post.call_count == 2
+    finally:
+        settings.GEMINI_ENABLED = False
+        settings.GEMINI_API_KEY = None
+

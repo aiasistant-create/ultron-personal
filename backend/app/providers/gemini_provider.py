@@ -4,6 +4,7 @@ Integrates with Google AI Studio (generativelanguage.googleapis.com/v1beta)
 using httpx so credentials remain strictly on the backend environment.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -106,6 +107,44 @@ class GeminiProvider(LLMProvider):
             return text.replace(key, "[REDACTED]")
         return text
 
+    async def _post_generate_with_retry(
+        self,
+        client: httpx.AsyncClient,
+        key: str,
+        selected_model: str,
+        payload: dict[str, Any],
+    ) -> tuple[httpx.Response, str]:
+        """Post generateContent with one fallback retry on transient 502/503/504 errors."""
+        candidates = [selected_model]
+        if selected_model != "gemini-flash-latest":
+            candidates.append("gemini-flash-latest")
+        else:
+            candidates.append(selected_model)
+
+        last_res: httpx.Response | None = None
+        used_model = selected_model
+        for idx, model_name in enumerate(candidates):
+            url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent"
+            res = await client.post(
+                url,
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                json=payload,
+            )
+            last_res = res
+            used_model = model_name
+            if res.status_code not in (502, 503, 504) or idx == len(candidates) - 1:
+                break
+            logger.warning(
+                "Gemini HTTP %d on %s; retrying with %s",
+                res.status_code,
+                model_name,
+                candidates[idx + 1],
+            )
+            await asyncio.sleep(0.7)
+
+        assert last_res is not None
+        return last_res, used_model
+
     async def get_status(self) -> ProviderStatus:
         """Probe Gemini API connectivity without leaking credentials."""
         active_model = self.settings.GEMINI_MODEL
@@ -189,14 +228,11 @@ class GeminiProvider(LLMProvider):
 
         selected_model = (model or self.settings.GEMINI_MODEL).removeprefix("models/")
         payload = _format_gemini_payload(messages)
-        url = f"{GEMINI_API_BASE}/models/{selected_model}:generateContent"
 
         try:
             async with httpx.AsyncClient(timeout=self.settings.GEMINI_TIMEOUT_SECONDS) as client:
-                res = await client.post(
-                    url,
-                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                    json=payload,
+                res, selected_model = await self._post_generate_with_retry(
+                    client, key, selected_model, payload
                 )
         except httpx.TimeoutException as exc:
             raise RuntimeError("Gemini request timed out.") from exc
@@ -245,7 +281,7 @@ class GeminiProvider(LLMProvider):
             )
 
         selected_model = (model or self.settings.GEMINI_MODEL).removeprefix("models/")
-        url = f"{GEMINI_API_BASE}/models/{selected_model}:generateContent"
+        actual_model = selected_model
 
         base_payload = _format_gemini_payload(messages)
         contents: list[dict[str, Any]] = list(base_payload["contents"])
@@ -265,10 +301,8 @@ class GeminiProvider(LLMProvider):
                     req_payload["tools"] = [{"functionDeclarations": declarations}]
 
                 try:
-                    res = await client.post(
-                        url,
-                        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                        json=req_payload,
+                    res, actual_model = await self._post_generate_with_retry(
+                        client, key, actual_model, req_payload
                     )
                 except httpx.TimeoutException as exc:
                     raise RuntimeError("Gemini request timed out.") from exc
@@ -291,7 +325,7 @@ class GeminiProvider(LLMProvider):
                 data = res.json()
                 candidates = data.get("candidates") or []
                 if not candidates:
-                    return "", selected_model, tools_used
+                    return "", actual_model, tools_used
 
                 model_content = candidates[0].get("content") or {}
                 parts = model_content.get("parts") or []
@@ -299,7 +333,7 @@ class GeminiProvider(LLMProvider):
 
                 if not fn_calls:
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-                    return text, selected_model, tools_used
+                    return text, actual_model, tools_used
 
                 # Append exact model turn (preserves Gemini thoughtSignature if present!)
                 contents.append(model_content)
@@ -336,7 +370,7 @@ class GeminiProvider(LLMProvider):
                 if round_idx + 1 < tracker.max_rounds:
                     tracker.advance_round()
 
-        return "Tool round limit reached before finalizing a reply.", selected_model, tools_used
+        return "Tool round limit reached before finalizing a reply.", actual_model, tools_used
 
     async def transcribe_audio(
         self,
@@ -349,7 +383,6 @@ class GeminiProvider(LLMProvider):
             raise PermissionError("Gemini provider is not enabled or credentials are missing.")
 
         selected_model = self.settings.GEMINI_MODEL.removeprefix("models/")
-        url = f"{GEMINI_API_BASE}/models/{selected_model}:generateContent"
         b64_audio = base64.b64encode(audio_bytes).decode("ascii")
         payload = {
             "contents": [
@@ -371,11 +404,7 @@ class GeminiProvider(LLMProvider):
         }
 
         async with httpx.AsyncClient(timeout=self.settings.GEMINI_TIMEOUT_SECONDS) as client:
-            res = await client.post(
-                url,
-                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                json=payload,
-            )
+            res, _ = await self._post_generate_with_retry(client, key, selected_model, payload)
 
         if res.status_code != 200:
             logger.error("Gemini STT error HTTP %d: %s", res.status_code, self._redact(res.text[:200]))
