@@ -23,6 +23,8 @@ def test_builtin_registry_all_read_only():
         "get_weather",
         "get_currency_rate",
         "get_news_headlines",
+        "search_knowledge",
+        "define_word",
         "open_web_url",
         "control_desktop_media",
         "launch_desktop_app",
@@ -59,7 +61,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 13
+    assert len(decls) == 15
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -690,4 +692,108 @@ async def test_desktop_media_and_launch_app_allowlist():
     store_data = json.loads(store_req.output)
     assert store_data["action"] == "store_search"
     assert store_data["requires_confirmation"] is True
+
+
+@pytest.mark.asyncio
+async def test_knowledge_and_dictionary_tools_mocked():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    wiki_res = MagicMock()
+    wiki_res.status_code = 200
+    wiki_res.json.return_value = {
+        "title": "ISRO",
+        "extract": "Indian Space Research Organisation is the national space agency of India.",
+        "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/ISRO"}},
+    }
+    mock_wiki_client = AsyncMock()
+    mock_wiki_client.get.return_value = wiki_res
+    mock_wiki_client.__aenter__.return_value = mock_wiki_client
+    mock_wiki_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.knowledge_tool.httpx.AsyncClient", return_value=mock_wiki_client):
+        k_out = await dispatcher.dispatch(
+            ToolCall(call_id="k1", name="search_knowledge", arguments={"query": "ISRO"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert k_out.success is True
+    k_data = json.loads(k_out.output)
+    assert k_data["source"] == "Wikipedia"
+    assert "Indian Space Research" in k_data["summary"]
+
+    dict_res = MagicMock()
+    dict_res.status_code = 200
+    dict_res.json.return_value = [
+        {
+            "word": "resilient",
+            "phonetic": "/ɹɪˈzɪljənt/",
+            "meanings": [
+                {
+                    "partOfSpeech": "adjective",
+                    "definitions": [{"definition": "Able to recover quickly.", "example": "A resilient system."}],
+                    "synonyms": ["tough"],
+                }
+            ],
+        }
+    ]
+    mock_dict_client = AsyncMock()
+    mock_dict_client.get.return_value = dict_res
+    mock_dict_client.__aenter__.return_value = mock_dict_client
+    mock_dict_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.dictionary_tool.httpx.AsyncClient", return_value=mock_dict_client):
+        d_out = await dispatcher.dispatch(
+            ToolCall(call_id="d1", name="define_word", arguments={"word": "resilient"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert d_out.success is True
+    d_data = json.loads(d_out.output)
+    assert d_data["word"] == "resilient"
+    assert d_data["meanings"][0]["part_of_speech"] == "adjective"
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_supports_custom_base_url_and_tools():
+    from types import SimpleNamespace
+
+    from app.core.config import Settings
+    from app.providers.openai_provider import OpenAIProvider
+    from app.schemas.chat import ChatMessage
+
+    provider = OpenAIProvider()
+    provider.settings = Settings(
+        OPENAI_ENABLED=True,
+        OPENAI_API_KEY="unused",
+        OPENAI_BASE_URL="https://api.groq.com/openai/v1/",
+        OPENAI_MODEL="openai/gpt-oss-120b",
+    )
+    client = provider._get_client()
+    assert client is not None
+    assert str(client.base_url).rstrip("/") == "https://api.groq.com/openai/v1"
+
+    fn_call = SimpleNamespace(
+        id="call-1",
+        function=SimpleNamespace(name="get_daily_briefing", arguments="{}"),
+    )
+    first_resp = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[fn_call]))]
+    )
+    second_resp = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Daily briefing ready, Sir.", tool_calls=[]))]
+    )
+
+    mock_completions = MagicMock()
+    mock_completions.create = AsyncMock(side_effect=[first_resp, second_resp])
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=mock_completions))
+
+    with patch.object(provider, "_get_client", return_value=fake_client):
+        text, model_used, tools_used, actions = await provider.generate_with_tools(
+            messages=[ChatMessage(role="user", content="Briefing please")],
+            registry=build_default_tool_registry(),
+            dispatcher=ToolDispatcher(build_default_tool_registry()),
+        )
+    assert text == "Daily briefing ready, Sir."
+    assert model_used == "openai/gpt-oss-120b"
+    assert tools_used == ["get_daily_briefing"]
+    assert actions == []
 

@@ -51,8 +51,9 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = "llama3.2:3b"
     OLLAMA_TIMEOUT_SECONDS: float = 60.0
 
-    # Cloud AI - OpenAI Configuration (Backend Only)
+    # Cloud AI - OpenAI / Free OpenAI-Compatible Providers (Groq, OpenRouter, GitHub Models, LLM7)
     OPENAI_API_KEY: str | None = None
+    OPENAI_BASE_URL: str | None = None
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_ENABLED: bool = False
     OPENAI_TIMEOUT_SECONDS: float = 45.0

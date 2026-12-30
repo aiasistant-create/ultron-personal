@@ -30,6 +30,7 @@ from app.db.models import (
     save_message,
 )
 from app.providers.gemini_provider import GeminiProvider
+from app.providers.openai_provider import OpenAIProvider
 from app.providers.router import ModelRouter, RoutingError
 from app.schemas.chat import ChatAction, ChatMessage, ChatRequest, ChatResponse
 from app.tools.builtin import build_default_tool_registry
@@ -228,8 +229,8 @@ class AmbroseAgent:
                 # For permitted local execution, append the current prompt in-memory
                 messages.append(ChatMessage(role="user", content=normalized_message))
 
-                # Execute generation (Gemini supports native read-only tool calling)
-                if isinstance(provider, GeminiProvider):
+                # Execute generation (Gemini & OpenAI-compatible providers support read-only tool calling)
+                if isinstance(provider, (GeminiProvider, OpenAIProvider)):
                     response_text, model_used, tools_used, actions = await provider.generate_with_tools(
                         messages=messages,
                         registry=self.tool_registry,
