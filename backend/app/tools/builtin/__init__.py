@@ -7,6 +7,7 @@ governed by AMBROSE's default-deny ToolDispatcher.
 from app.tools.builtin.calendar_tool import GetCalendarEventsTool
 from app.tools.builtin.currency_tool import GetCurrencyRateTool
 from app.tools.builtin.datetime_briefing import GetDailyBriefingTool
+from app.tools.builtin.desktop_control_tool import ControlDesktopMediaTool, LaunchDesktopAppTool
 from app.tools.builtin.memory_tasks_tools import ListUserMemoriesTool, ListUserTasksTool
 from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
@@ -25,6 +26,8 @@ def build_default_tool_registry() -> ToolRegistry:
     registry.register(GetCurrencyRateTool())
     registry.register(GetNewsHeadlinesTool())
     registry.register(OpenWebUrlTool())
+    registry.register(ControlDesktopMediaTool())
+    registry.register(LaunchDesktopAppTool())
     registry.register(ListUserMemoriesTool())
     registry.register(ListUserTasksTool())
     registry.register(GetYouTubeChannelStatsTool())

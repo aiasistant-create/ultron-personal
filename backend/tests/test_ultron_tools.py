@@ -24,6 +24,8 @@ def test_builtin_registry_all_read_only():
         "get_currency_rate",
         "get_news_headlines",
         "open_web_url",
+        "control_desktop_media",
+        "launch_desktop_app",
         "list_user_memories",
         "list_user_tasks",
         "get_youtube_channel_stats",
@@ -56,7 +58,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 10
+    assert len(decls) == 12
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -606,4 +608,54 @@ async def test_open_web_url_tool_youtube_and_safety():
         assert p_data["label"] == "Play on YouTube"
     finally:
         settings.YOUTUBE_API_KEY = orig_key
+
+
+@pytest.mark.asyncio
+async def test_desktop_media_and_launch_app_allowlist():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # Allowed media control
+    m_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="m1",
+            name="control_desktop_media",
+            arguments={"command": "volume_up", "steps": 5},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert m_res.success is True
+    m_data = json.loads(m_res.output)
+    assert m_data["action"] == "media_control"
+    assert m_data["command"] == "volume_up"
+    assert m_data["steps"] == 5
+
+    # Arbitrary unallowlisted app rejected by schema validation
+    bad_app = await dispatcher.dispatch(
+        ToolCall(
+            call_id="app-bad",
+            name="launch_desktop_app",
+            arguments={"app_name": "powershell"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert bad_app.success is False
+    assert bad_app.error_code == "ARGUMENT_VALIDATION_ERROR"
+
+    # Allowlisted app accepted
+    ok_app = await dispatcher.dispatch(
+        ToolCall(
+            call_id="app-ok",
+            name="launch_desktop_app",
+            arguments={"app_name": "calculator"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert ok_app.success is True
+    app_data = json.loads(ok_app.output)
+    assert app_data["action"] == "launch_app"
+    assert app_data["app_name"] == "calculator"
 

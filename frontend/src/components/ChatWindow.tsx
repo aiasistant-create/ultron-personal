@@ -10,8 +10,10 @@ import {
   TrendingUp,
   Wrench,
   ExternalLink,
+  Play,
+  AppWindow,
 } from "lucide-react";
-import { MessageRecord, openSafeExternalUrl } from "@/lib/api";
+import { MessageRecord, executeClientAction } from "@/lib/api";
 import { UltronCore, CoreState } from "@/components/UltronCore";
 
 interface ChatWindowProps {
@@ -227,12 +229,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <div className="flex flex-wrap gap-2 mt-2.5 pt-2 border-t border-red-950/50">
                   {msg.actions.map((act, idx) => (
                     <button
-                      key={`${act.url}-${idx}`}
+                      key={`${act.type}-${act.label}-${idx}`}
                       type="button"
-                      onClick={() => void openSafeExternalUrl(act.url)}
+                      onClick={() => void executeClientAction(act)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-500/40 bg-red-950/60 hover:bg-red-900/70 text-red-100 text-xs font-mono transition"
                     >
-                      <ExternalLink className="w-3.5 h-3.5 text-red-400" />
+                      {act.type === "open_url" ? (
+                        <ExternalLink className="w-3.5 h-3.5 text-red-400" />
+                      ) : act.type === "media_control" ? (
+                        <Play className="w-3.5 h-3.5 text-red-400" />
+                      ) : (
+                        <AppWindow className="w-3.5 h-3.5 text-red-400" />
+                      )}
                       <span>{act.label}</span>
                     </button>
                   ))}

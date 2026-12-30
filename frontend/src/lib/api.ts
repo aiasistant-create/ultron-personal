@@ -75,9 +75,12 @@ export interface ChatRequestPayload {
 }
 
 export interface ChatActionItem {
-  type: "open_url";
+  type: "open_url" | "media_control" | "launch_app";
   label: string;
-  url: string;
+  url?: string;
+  command?: string;
+  steps?: number;
+  app_name?: string;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -96,6 +99,41 @@ export async function openSafeExternalUrl(url: string): Promise<void> {
     }
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export async function executeClientAction(action: ChatActionItem): Promise<void> {
+  if (typeof window === "undefined") return;
+  if (action.type === "open_url" && action.url) {
+    await openSafeExternalUrl(action.url);
+    return;
+  }
+
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+  };
+  const invoke = win.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+
+  if (action.type === "media_control" && action.command) {
+    try {
+      await invoke("desktop_media_control", {
+        command: action.command,
+        steps: action.steps ?? 4,
+      });
+    } catch {
+      // Ignore gracefully if native invoke fails
+    }
+  } else if (action.type === "launch_app" && action.app_name) {
+    try {
+      await invoke("desktop_launch_app", {
+        target: action.app_name,
+      });
+    } catch {
+      // Ignore gracefully if app binary is missing
+    }
+  }
 }
 
 export interface ChatResponsePayload {

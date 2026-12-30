@@ -19,8 +19,8 @@ import {
   fetchConversations,
   fetchConversationMessages,
   deleteConversation,
+  executeClientAction,
   getActiveBackendUrl,
-  openSafeExternalUrl,
   postChatMessage,
   HealthResponse,
   ConversationSummary,
@@ -143,8 +143,10 @@ export default function UltronDashboard() {
         setMessages((prev) => [...prev, assistantMsg]);
         loadConversations();
         onAssistantReply?.(res.message);
-        if (res.actions && res.actions.length > 0 && res.actions[0].type === "open_url") {
-          void openSafeExternalUrl(res.actions[0].url);
+        if (res.actions && res.actions.length > 0) {
+          for (const act of res.actions) {
+            void executeClientAction(act);
+          }
         }
       } catch (err: unknown) {
         const owner = settings.displayName.trim() || "Sir";
