@@ -449,3 +449,50 @@ async def test_gemini_retries_on_503_with_flash_latest_fallback():
         settings.GEMINI_ENABLED = False
         settings.GEMINI_API_KEY = None
 
+
+@pytest.mark.asyncio
+async def test_weather_falls_back_to_wttr_on_open_meteo_429():
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    om_429 = MagicMock()
+    om_429.status_code = 429
+
+    wttr_ok = MagicMock()
+    wttr_ok.status_code = 200
+    wttr_ok.json.return_value = {
+        "current_condition": [
+            {
+                "temp_C": "30",
+                "FeelsLikeC": "30",
+                "humidity": "33",
+                "windspeedKmph": "5",
+                "weatherDesc": [{"value": "Sunny"}],
+                "observation_time": "10:20 AM",
+            }
+        ],
+        "nearest_area": [
+            {
+                "areaName": [{"value": "Pune"}],
+                "region": [{"value": "Maharashtra"}],
+                "country": [{"value": "India"}],
+            }
+        ],
+    }
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = [om_429, wttr_ok]
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.weather_tool.httpx.AsyncClient", return_value=mock_client):
+        res = await dispatcher.dispatch(
+            ToolCall(call_id="w-fb", name="get_weather", arguments={"city": "Pune"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert res.success is True
+    data = json.loads(res.output)
+    assert data["city"] == "Pune"
+    assert data["temperature_c"] == 30.0
+    assert data["condition"] == "Sunny"
+
