@@ -2,29 +2,71 @@
 
 #[cfg(target_os = "windows")]
 mod win_controls {
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    const VK_VOLUME_MUTE: u8 = 0xAD;
+    const VK_VOLUME_DOWN: u8 = 0xAE;
+    const VK_VOLUME_UP: u8 = 0xAF;
+    const VK_MEDIA_NEXT_TRACK: u8 = 0xB0;
+    const VK_MEDIA_PREV_TRACK: u8 = 0xB1;
+    const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
 
     #[link(name = "user32")]
     extern "system" {
         fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
     }
 
-    const KEYEVENTF_KEYUP: u32 = 0x0002;
-    const VK_VOLUME_MUTE: u8 = 0xAD;
-    const VK_VOLUME_DOWN: u8 = 0xAE;
-    const VK_VOLUME_UP: u8 = 0xAF;
-    const VK_MEDIA_NEXT_TRACK: u8 = 0xB0;
-    const VK_MEDIA_PREV_TRACK: u8 = 0xB1;
-    const VK_MEDIA_STOP: u8 = 0xB2;
-    const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: usize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn shell_open(target: &str) -> Result<(), String> {
+        let op = to_wide_null("open");
+        let file = to_wide_null(target);
+        let hinst = unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if hinst > 32 {
+            Ok(())
+        } else {
+            Err(format!("Windows shell failed to open target (code {hinst})."))
+        }
+    }
 
     fn tap_vk(vk: u8, repeats: u8) {
         for _ in 0..repeats {
             unsafe {
-                keybd_event(vk, 0, 0, 0);
-                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+                keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0);
+                keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
             }
         }
     }
@@ -32,16 +74,22 @@ mod win_controls {
     pub fn media_control(command: &str, steps: u8) -> Result<String, String> {
         let count = steps.clamp(1, 15);
         match command {
-            "play_pause" => tap_vk(VK_MEDIA_PLAY_PAUSE, 1),
+            // Browsers (Chrome/Edge/YouTube) pause reliably on VK_MEDIA_PLAY_PAUSE;
+            // map both "play_pause" and "stop" to it for dependable stop/pause behavior.
+            "play_pause" | "stop" => tap_vk(VK_MEDIA_PLAY_PAUSE, 1),
             "next_track" => tap_vk(VK_MEDIA_NEXT_TRACK, 1),
             "prev_track" => tap_vk(VK_MEDIA_PREV_TRACK, 1),
-            "stop" => tap_vk(VK_MEDIA_STOP, 1),
             "volume_up" => tap_vk(VK_VOLUME_UP, count),
             "volume_down" => tap_vk(VK_VOLUME_DOWN, count),
             "mute" => tap_vk(VK_VOLUME_MUTE, 1),
             _ => return Err(format!("Unsupported media control command: {command}")),
         }
         Ok(format!("Executed media command: {command}"))
+    }
+
+    fn strip_verbatim_prefix(path: &Path) -> String {
+        let s = path.to_string_lossy();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
     }
 
     fn start_menu_roots() -> Vec<PathBuf> {
@@ -102,11 +150,36 @@ mod win_controls {
         }
     }
 
-    fn find_start_menu_shortcut(query: &str) -> Option<PathBuf> {
+    fn pick_best_match<T>(query: &str, candidates: Vec<(String, T)>) -> Option<(String, T)> {
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() {
             return None;
         }
+        let mut best: Option<(u8, usize, String, T)> = None;
+        for (name, val) in candidates {
+            let lower = name.to_ascii_lowercase();
+            let rank = if lower == q {
+                0
+            } else if lower.starts_with(&q) || lower.contains(&format!(" {q}")) {
+                1
+            } else if lower.contains(&q) {
+                2
+            } else {
+                continue;
+            };
+            let len = lower.len();
+            let replace = match &best {
+                None => true,
+                Some((br, bl, _, _)) => rank < *br || (rank == *br && len < *bl),
+            };
+            if replace {
+                best = Some((rank, len, name, val));
+            }
+        }
+        best.map(|(_, _, name, val)| (name, val))
+    }
+
+    fn find_start_menu_shortcut(query: &str) -> Option<String> {
         let roots = start_menu_roots();
         let mut shortcuts = Vec::new();
         for root in &roots {
@@ -114,29 +187,7 @@ mod win_controls {
                 collect_lnk_files(root, 0, &mut shortcuts);
             }
         }
-
-        let mut best: Option<(u8, usize, PathBuf)> = None;
-        for (name, path) in shortcuts {
-            let rank = if name == q {
-                0
-            } else if name.starts_with(&q) || name.contains(&format!(" {q}")) {
-                1
-            } else if name.contains(&q) {
-                2
-            } else {
-                continue;
-            };
-            let len = name.len();
-            let replace = match &best {
-                None => true,
-                Some((best_rank, best_len, _)) => rank < *best_rank || (rank == *best_rank && len < *best_len),
-            };
-            if replace {
-                best = Some((rank, len, path));
-            }
-        }
-
-        let candidate = best.map(|(_, _, p)| p)?;
+        let (_, candidate) = pick_best_match(query, shortcuts)?;
         let canon = fs::canonicalize(&candidate).ok()?;
         let allowed = roots.iter().any(|r| {
             fs::canonicalize(r)
@@ -144,10 +195,56 @@ mod win_controls {
                 .unwrap_or(false)
         });
         if allowed {
-            Some(canon)
+            Some(strip_verbatim_prefix(&canon))
         } else {
             None
         }
+    }
+
+    fn is_safe_app_id(app_id: &str) -> bool {
+        !app_id.is_empty()
+            && app_id.len() <= 200
+            && !app_id.contains("..")
+            && app_id.chars().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || matches!(c, '.' | '_' | '-' | '!' | '\\' | '{' | '}' | ':' | ' ')
+            })
+    }
+
+    fn find_windows_start_app(query: &str) -> Option<(String, String)> {
+        // Static zero-input PowerShell enumeration of Start Menu & UWP AppsFolder entries.
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut apps = Vec::new();
+        for line in text.lines() {
+            let Some((name, app_id)) = line.split_once('\t') else {
+                continue;
+            };
+            let lower = name.trim().to_ascii_lowercase();
+            let clean_id = app_id.trim();
+            if lower.is_empty()
+                || lower.contains("uninstall")
+                || lower.contains("installer")
+                || !is_safe_app_id(clean_id)
+            {
+                continue;
+            }
+            apps.push((name.trim().to_string(), clean_id.to_string()));
+        }
+        pick_best_match(query, apps)
     }
 
     pub fn launch_app(target: &str) -> Result<String, String> {
@@ -156,105 +253,41 @@ mod win_controls {
             return Err("Invalid application target.".to_string());
         }
 
-        match normalized.as_str() {
-            "calculator" | "calc" => {
-                Command::new("calc.exe").spawn().map_err(|e| e.to_string())?;
-                return Ok("Launched Calculator".to_string());
-            }
-            "notepad" => {
-                Command::new("notepad.exe").spawn().map_err(|e| e.to_string())?;
-                return Ok("Launched Notepad".to_string());
-            }
-            "paint" | "mspaint" => {
-                Command::new("mspaint.exe").spawn().map_err(|e| e.to_string())?;
-                return Ok("Launched Paint".to_string());
-            }
-            "explorer" | "file explorer" | "files" => {
-                Command::new("explorer.exe").spawn().map_err(|e| e.to_string())?;
-                return Ok("Launched File Explorer".to_string());
-            }
-            "settings" | "windows settings" => {
-                Command::new("explorer.exe")
-                    .arg("ms-settings:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched Windows Settings".to_string());
-            }
-            "terminal" | "windows terminal" => {
-                Command::new("wt.exe").spawn().map_err(|e| e.to_string())?;
-                return Ok("Launched Windows Terminal".to_string());
-            }
-            "store" | "microsoft store" => {
-                Command::new("explorer.exe")
-                    .arg("ms-windows-store:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched Microsoft Store".to_string());
-            }
-            "whatsapp" => {
-                Command::new("explorer.exe")
-                    .arg("whatsapp:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched WhatsApp".to_string());
-            }
-            "camera" => {
-                Command::new("explorer.exe")
-                    .arg("microsoft.windows.camera:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched Camera".to_string());
-            }
-            "clock" => {
-                Command::new("explorer.exe")
-                    .arg("ms-clock:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched Clock".to_string());
-            }
-            "photos" => {
-                Command::new("explorer.exe")
-                    .arg("ms-photos:")
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                return Ok("Launched Photos".to_string());
-            }
-            "spotify" => {
-                let appdata = std::env::var_os("APPDATA")
-                    .map(PathBuf::from)
-                    .map(|p| p.join("Spotify").join("Spotify.exe"));
-                if let Some(exe) = appdata.filter(|p| p.exists()) {
-                    Command::new(exe).spawn().map_err(|e| e.to_string())?;
-                } else {
-                    Command::new("explorer.exe")
-                        .arg("spotify:")
-                        .spawn()
-                        .map_err(|e| e.to_string())?;
-                }
-                return Ok("Launched Spotify".to_string());
-            }
-            "vscode" | "vs code" | "visual studio code" => {
-                let local = std::env::var_os("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .map(|p| p.join("Programs").join("Microsoft VS Code").join("Code.exe"));
-                if let Some(exe) = local.filter(|p| p.exists()) {
-                    Command::new(exe).spawn().map_err(|e| e.to_string())?;
-                    return Ok("Launched VS Code".to_string());
-                }
-            }
-            _ => {}
+        // 1. Direct built-in Windows tools & common URIs
+        let direct_target: Option<(&str, &str)> = match normalized.as_str() {
+            "calculator" | "calc" => Some(("calc.exe", "Calculator")),
+            "notepad" => Some(("notepad.exe", "Notepad")),
+            "paint" | "mspaint" => Some(("mspaint.exe", "Paint")),
+            "explorer" | "file explorer" | "files" => Some(("explorer.exe", "File Explorer")),
+            "settings" | "windows settings" => Some(("ms-settings:", "Windows Settings")),
+            "terminal" | "windows terminal" => Some(("wt.exe", "Windows Terminal")),
+            "store" | "microsoft store" => Some(("ms-windows-store:", "Microsoft Store")),
+            "camera" => Some(("microsoft.windows.camera:", "Camera")),
+            "clock" => Some(("ms-clock:", "Clock")),
+            "photos" => Some(("ms-photos:", "Photos")),
+            _ => None,
+        };
+        if let Some((cmd, label)) = direct_target {
+            shell_open(cmd)?;
+            return Ok(format!("Launched {label}"));
         }
 
-        if let Some(shortcut) = find_start_menu_shortcut(&normalized) {
-            Command::new("explorer.exe")
-                .arg(&shortcut)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+        // 2. Installed Windows Apps (UWP / Microsoft Store / Classic EXE via Get-StartApps)
+        if let Some((matched_name, app_id)) = find_windows_start_app(&normalized) {
+            let apps_folder_uri = format!("shell:AppsFolder\\{app_id}");
+            if shell_open(&apps_folder_uri).is_ok() {
+                return Ok(format!("Launched {matched_name}"));
+            }
+        }
+
+        // 3. Fallback: Start Menu .lnk shortcut (with \\?\ stripped)
+        if let Some(shortcut_path) = find_start_menu_shortcut(&normalized) {
+            shell_open(&shortcut_path)?;
             return Ok(format!("Launched Start Menu app: {normalized}"));
         }
 
         Err(format!(
-            "Could not find installed Start Menu app matching '{normalized}'."
+            "Could not find installed Windows app matching '{normalized}'."
         ))
     }
 
@@ -279,7 +312,9 @@ mod win_controls {
 
     pub fn install_verified_package(package_key: &str) -> Result<String, String> {
         let Some((winget_id, display_name)) = verified_winget_package(package_key) else {
-            return Err(format!("Package '{package_key}' is not on the verified WinGet list."));
+            return Err(format!(
+                "Package '{package_key}' is not on the verified WinGet list."
+            ));
         };
 
         let output = Command::new("winget.exe")
@@ -293,6 +328,7 @@ mod win_controls {
                 "--accept-source-agreements",
                 "--accept-package-agreements",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed to start winget.exe: {e}"))?;
 
@@ -321,19 +357,20 @@ mod win_controls {
         }
         let encoded = trimmed.replace(' ', "%20");
         let uri = format!("ms-windows-store://search/?query={encoded}");
-        Command::new("explorer.exe")
-            .arg(&uri)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        shell_open(&uri)?;
         Ok(format!("Opened Microsoft Store search for '{trimmed}'."))
     }
 }
 
 #[tauri::command]
-fn desktop_media_control(command: String, steps: Option<u8>) -> Result<String, String> {
+async fn desktop_media_control(command: String, steps: Option<u8>) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        return win_controls::media_control(&command, steps.unwrap_or(4));
+        return tauri::async_runtime::spawn_blocking(move || {
+            win_controls::media_control(&command, steps.unwrap_or(4))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -343,10 +380,12 @@ fn desktop_media_control(command: String, steps: Option<u8>) -> Result<String, S
 }
 
 #[tauri::command]
-fn desktop_launch_app(target: String) -> Result<String, String> {
+async fn desktop_launch_app(target: String) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        return win_controls::launch_app(&target);
+        return tauri::async_runtime::spawn_blocking(move || win_controls::launch_app(&target))
+            .await
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -373,10 +412,14 @@ async fn desktop_install_app(target: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn desktop_store_search(query: String) -> Result<String, String> {
+async fn desktop_store_search(query: String) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        return win_controls::open_store_search(&query);
+        return tauri::async_runtime::spawn_blocking(move || {
+            win_controls::open_store_search(&query)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     #[cfg(not(target_os = "windows"))]
     {

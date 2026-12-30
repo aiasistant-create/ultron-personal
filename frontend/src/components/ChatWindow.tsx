@@ -273,10 +273,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       );
                     })}
                   </div>
-                  {msg.actions.some((_, idx) => Boolean(actionStatus[`${msg.id}-${idx}`])) && (
+                  {(msg.actions.some((a) => Boolean(a.status_text)) ||
+                    msg.actions.some((_, idx) => Boolean(actionStatus[`${msg.id}-${idx}`]))) && (
                     <div className="text-[11px] font-mono text-slate-300">
                       {msg.actions
-                        .map((_, idx) => actionStatus[`${msg.id}-${idx}`])
+                        .map((a, idx) => actionStatus[`${msg.id}-${idx}`] || a.status_text)
                         .filter(Boolean)
                         .join(" • ")}
                     </div>

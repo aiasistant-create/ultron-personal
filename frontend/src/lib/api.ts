@@ -84,6 +84,7 @@ export interface ChatActionItem {
   package_key?: string;
   query?: string;
   requires_confirmation?: boolean;
+  status_text?: string;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -110,7 +111,7 @@ export async function executeClientAction(
   if (typeof window === "undefined") return { ok: false };
   if (action.type === "open_url" && action.url) {
     await openSafeExternalUrl(action.url);
-    return { ok: true };
+    return { ok: true, detail: `Opened ${action.label}` };
   }
 
   const win = window as unknown as {

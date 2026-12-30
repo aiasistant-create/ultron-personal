@@ -128,8 +128,9 @@ export default function UltronDashboard() {
           void loadHealth();
         }
 
+        const msgId = `ultron-${Date.now()}`;
         const assistantMsg: MessageRecord = {
-          id: `ultron-${Date.now()}`,
+          id: msgId,
           conversation_id: res.conversation_id,
           sender: "assistant",
           content: res.message,
@@ -144,12 +145,27 @@ export default function UltronDashboard() {
         loadConversations();
         onAssistantReply?.(res.message);
         if (res.actions && res.actions.length > 0) {
-          for (const act of res.actions) {
+          res.actions.forEach((act, idx) => {
             // Never auto-run confirmation-gated installs/downloads without explicit click
             if (!act.requires_confirmation) {
-              void executeClientAction(act);
+              void executeClientAction(act).then((execRes) => {
+                const feedback =
+                  execRes.detail || (execRes.ok ? "Executed" : "Action could not run");
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === msgId && m.actions
+                      ? {
+                          ...m,
+                          actions: m.actions.map((a, aIdx) =>
+                            aIdx === idx ? { ...a, status_text: feedback } : a
+                          ),
+                        }
+                      : m
+                  )
+                );
+              });
             }
-          }
+          });
         }
       } catch (err: unknown) {
         const owner = settings.displayName.trim() || "Sir";
