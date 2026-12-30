@@ -11,6 +11,7 @@ from app.tools.builtin.memory_tasks_tools import ListUserMemoriesTool, ListUserT
 from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
 from app.tools.builtin.weather_tool import GetWeatherTool
+from app.tools.builtin.web_launcher_tool import OpenWebUrlTool
 from app.tools.builtin.youtube_tool import GetYouTubeChannelStatsTool
 from app.tools.registry import ToolRegistry
 
@@ -23,6 +24,7 @@ def build_default_tool_registry() -> ToolRegistry:
     registry.register(GetWeatherTool())
     registry.register(GetCurrencyRateTool())
     registry.register(GetNewsHeadlinesTool())
+    registry.register(OpenWebUrlTool())
     registry.register(ListUserMemoriesTool())
     registry.register(ListUserTasksTool())
     registry.register(GetYouTubeChannelStatsTool())

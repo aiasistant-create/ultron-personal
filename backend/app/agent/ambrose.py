@@ -31,7 +31,7 @@ from app.db.models import (
 )
 from app.providers.gemini_provider import GeminiProvider
 from app.providers.router import ModelRouter, RoutingError
-from app.schemas.chat import ChatMessage, ChatRequest, ChatResponse
+from app.schemas.chat import ChatAction, ChatMessage, ChatRequest, ChatResponse
 from app.tools.builtin import build_default_tool_registry
 from app.tools.dispatcher import ToolDispatcher
 
@@ -146,6 +146,7 @@ class AmbroseAgent:
         # Step 4: Perform operational intent detection only after security validation
         intent_match = self.capability_service.detect_intent(normalized_message)
         tools_used: list[str] = []
+        actions: list[ChatAction] = []
 
         # Step 5: Generate deterministic response or perform permitted local inference
         if intent_match:
@@ -229,7 +230,7 @@ class AmbroseAgent:
 
                 # Execute generation (Gemini supports native read-only tool calling)
                 if isinstance(provider, GeminiProvider):
-                    response_text, model_used, tools_used = await provider.generate_with_tools(
+                    response_text, model_used, tools_used, actions = await provider.generate_with_tools(
                         messages=messages,
                         registry=self.tool_registry,
                         dispatcher=self.tool_dispatcher,
@@ -280,4 +281,5 @@ class AmbroseAgent:
             model_used=model_used,
             response_time_ms=elapsed_ms,
             tools_used=tools_used,
+            actions=actions,
         )

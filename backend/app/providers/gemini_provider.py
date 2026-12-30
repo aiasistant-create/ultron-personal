@@ -17,7 +17,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.providers.base import LLMProvider
-from app.schemas.chat import ChatMessage, ProviderStatus
+from app.schemas.chat import ChatAction, ChatMessage, ProviderStatus
 from app.tools.base import ToolCall
 from app.tools.dispatcher import ToolDispatcher, TurnExecutionTracker
 from app.tools.registry import ToolRegistry
@@ -287,11 +287,11 @@ class GeminiProvider(LLMProvider):
         registry: ToolRegistry,
         dispatcher: ToolDispatcher,
         model: str | None = None,
-    ) -> tuple[str, str, list[str]]:
+    ) -> tuple[str, str, list[str], list[ChatAction]]:
         """Generate response with Gemini native function calling through ToolDispatcher.
 
         Enforces AMBROSE's TurnExecutionTracker limits (max 3 rounds, max 3 tool calls).
-        Returns (response_text, model_used, tools_used_names).
+        Returns (response_text, model_used, tools_used_names, client_actions).
         """
         key = self.settings.GEMINI_API_KEY
         if not key or not self.settings.GEMINI_ENABLED:
@@ -307,6 +307,7 @@ class GeminiProvider(LLMProvider):
         declarations = _format_gemini_declarations(registry)
         tracker = TurnExecutionTracker()
         tools_used: list[str] = []
+        actions: list[ChatAction] = []
 
         async with httpx.AsyncClient(timeout=self.settings.GEMINI_TIMEOUT_SECONDS) as client:
             for round_idx in range(tracker.max_rounds + 1):
@@ -344,7 +345,7 @@ class GeminiProvider(LLMProvider):
                 data = res.json()
                 candidates = data.get("candidates") or []
                 if not candidates:
-                    return "", actual_model, tools_used
+                    return "", actual_model, tools_used, actions
 
                 model_content = candidates[0].get("content") or {}
                 parts = model_content.get("parts") or []
@@ -352,7 +353,7 @@ class GeminiProvider(LLMProvider):
 
                 if not fn_calls:
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-                    return text, actual_model, tools_used
+                    return text, actual_model, tools_used, actions
 
                 # Append exact model turn (preserves Gemini thoughtSignature if present!)
                 contents.append(model_content)
@@ -376,6 +377,20 @@ class GeminiProvider(LLMProvider):
                         parsed_out = json.loads(result.output) if result.success else {"error": result.output, "code": result.error_code}
                     except json.JSONDecodeError:
                         parsed_out = {"result": result.output} if result.success else {"error": result.output}
+                    if (
+                        result.success
+                        and isinstance(parsed_out, dict)
+                        and parsed_out.get("action") == "open_url"
+                        and isinstance(parsed_out.get("url"), str)
+                        and parsed_out["url"].startswith("https://")
+                    ):
+                        actions.append(
+                            ChatAction(
+                                type="open_url",
+                                label=str(parsed_out.get("label") or "Open Link"),
+                                url=parsed_out["url"],
+                            )
+                        )
                     fn_responses.append(
                         {
                             "functionResponse": {
@@ -389,7 +404,7 @@ class GeminiProvider(LLMProvider):
                 if round_idx + 1 < tracker.max_rounds:
                     tracker.advance_round()
 
-        return "Tool round limit reached before finalizing a reply.", actual_model, tools_used
+        return "Tool round limit reached before finalizing a reply.", actual_model, tools_used, actions
 
     async def transcribe_audio(
         self,

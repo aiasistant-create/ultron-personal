@@ -74,6 +74,30 @@ export interface ChatRequestPayload {
   user_name?: string;
 }
 
+export interface ChatActionItem {
+  type: "open_url";
+  label: string;
+  url: string;
+}
+
+export async function openSafeExternalUrl(url: string): Promise<void> {
+  if (typeof window === "undefined" || !url.startsWith("https://")) return;
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+  };
+  if (win.__TAURI_INTERNALS__?.invoke) {
+    try {
+      await win.__TAURI_INTERNALS__.invoke("plugin:opener|open_url", { url });
+      return;
+    } catch {
+      // Fall back to standard browser tab if Tauri opener invocation fails
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 export interface ChatResponsePayload {
   conversation_id: string;
   message: string;
@@ -81,6 +105,7 @@ export interface ChatResponsePayload {
   model_used: string;
   response_time_ms: number;
   tools_used?: string[];
+  actions?: ChatActionItem[];
   timestamp: string;
 }
 
@@ -112,6 +137,7 @@ export interface MessageRecord {
   provider_used?: string;
   model_used?: string;
   tools_used?: string[];
+  actions?: ChatActionItem[];
   created_at: string;
 }
 

@@ -46,6 +46,14 @@ class ChatRequest(BaseModel):
     )
 
 
+class ChatAction(BaseModel):
+    """Structured safe client-side UI action (e.g. open public HTTPS URL)."""
+
+    type: Literal["open_url"] = "open_url"
+    label: str
+    url: str
+
+
 class ChatResponse(BaseModel):
     """Payload returned by AMBROSE to the client."""
 
@@ -55,6 +63,7 @@ class ChatResponse(BaseModel):
     model_used: str
     response_time_ms: float
     tools_used: list[str] = Field(default_factory=list)
+    actions: list[ChatAction] = Field(default_factory=list)
     timestamp: datetime = Field(default_factory=utc_now)
 
 

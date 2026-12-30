@@ -23,6 +23,7 @@ def test_builtin_registry_all_read_only():
         "get_weather",
         "get_currency_rate",
         "get_news_headlines",
+        "open_web_url",
         "list_user_memories",
         "list_user_tasks",
         "get_youtube_channel_stats",
@@ -55,7 +56,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 9
+    assert len(decls) == 10
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -531,4 +532,78 @@ async def test_weather_falls_back_to_wttr_on_open_meteo_429():
     assert data["city"] == "Pune"
     assert data["temperature_c"] == 30.0
     assert data["condition"] == "Sunny"
+
+
+@pytest.mark.asyncio
+async def test_open_web_url_tool_youtube_and_safety():
+    from app.core.config import get_settings
+
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # Unsafe URL rejected
+    bad = await dispatcher.dispatch(
+        ToolCall(
+            call_id="web-bad",
+            name="open_web_url",
+            arguments={"site": "custom", "url": "http://127.0.0.1:8000/secret"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert bad.success is False
+    assert bad.error_code == "UNSAFE_URL"
+
+    # YouTube search fallback when YOUTUBE_API_KEY absent
+    settings = get_settings()
+    orig_key = settings.YOUTUBE_API_KEY
+    settings.YOUTUBE_API_KEY = None
+    try:
+        yt_search = await dispatcher.dispatch(
+            ToolCall(
+                call_id="web-yt1",
+                name="open_web_url",
+                arguments={"site": "youtube", "query": "old soothing Hindi songs"},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+        assert yt_search.success is True
+        s_data = json.loads(yt_search.output)
+        assert s_data["action"] == "open_url"
+        assert s_data["url"].startswith("https://www.youtube.com/results?search_query=")
+
+        # Mocked YouTube Data API direct playable watch link
+        settings.YOUTUBE_API_KEY = "yt-test-key"
+        yt_res = MagicMock()
+        yt_res.status_code = 200
+        yt_res.json.return_value = {
+            "items": [
+                {
+                    "id": {"videoId": "dQw4w9WgXcQ"},
+                    "snippet": {"title": "Classic Feel-Good Melodies"},
+                }
+            ]
+        }
+        mock_yt_client = AsyncMock()
+        mock_yt_client.get.return_value = yt_res
+        mock_yt_client.__aenter__.return_value = mock_yt_client
+        mock_yt_client.__aexit__.return_value = False
+
+        with patch("app.tools.builtin.web_launcher_tool.httpx.AsyncClient", return_value=mock_yt_client):
+            yt_play = await dispatcher.dispatch(
+                ToolCall(
+                    call_id="web-yt2",
+                    name="open_web_url",
+                    arguments={"site": "youtube", "query": "old feel good music"},
+                    provider="gemini",
+                ),
+                tracker=TurnExecutionTracker(),
+            )
+        assert yt_play.success is True
+        p_data = json.loads(yt_play.output)
+        assert p_data["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert p_data["label"] == "Play on YouTube"
+    finally:
+        settings.YOUTUBE_API_KEY = orig_key
 

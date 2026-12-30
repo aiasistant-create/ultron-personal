@@ -20,6 +20,7 @@ import {
   fetchConversationMessages,
   deleteConversation,
   getActiveBackendUrl,
+  openSafeExternalUrl,
   postChatMessage,
   HealthResponse,
   ConversationSummary,
@@ -135,12 +136,16 @@ export default function UltronDashboard() {
           provider_used: res.provider_used,
           model_used: res.model_used,
           tools_used: res.tools_used || [],
+          actions: res.actions || [],
           created_at: res.timestamp,
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
         loadConversations();
         onAssistantReply?.(res.message);
+        if (res.actions && res.actions.length > 0 && res.actions[0].type === "open_url") {
+          void openSafeExternalUrl(res.actions[0].url);
+        }
       } catch (err: unknown) {
         const owner = settings.displayName.trim() || "Sir";
         const errMsg = err instanceof Error ? err.message : "Backend offline";
