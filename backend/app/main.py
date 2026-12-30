@@ -75,6 +75,15 @@ def create_app() -> FastAPI:
             "status": "online",
         }
 
+    @app.get("/api/ping", tags=["Health & Diagnostics"])
+    async def ping():
+        """Lightweight keep-alive endpoint with zero external API or DB calls."""
+        return {
+            "status": "ok",
+            "app": settings.APP_NAME,
+            "version": settings.APP_VERSION,
+        }
+
     return app
 
 

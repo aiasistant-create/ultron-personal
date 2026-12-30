@@ -5,9 +5,12 @@ governed by AMBROSE's default-deny ToolDispatcher.
 """
 
 from app.tools.builtin.calendar_tool import GetCalendarEventsTool
+from app.tools.builtin.currency_tool import GetCurrencyRateTool
 from app.tools.builtin.datetime_briefing import GetDailyBriefingTool
 from app.tools.builtin.memory_tasks_tools import ListUserMemoriesTool, ListUserTasksTool
+from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
+from app.tools.builtin.weather_tool import GetWeatherTool
 from app.tools.builtin.youtube_tool import GetYouTubeChannelStatsTool
 from app.tools.registry import ToolRegistry
 
@@ -17,6 +20,9 @@ def build_default_tool_registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(GetDailyBriefingTool())
     registry.register(GetStockQuoteTool())
+    registry.register(GetWeatherTool())
+    registry.register(GetCurrencyRateTool())
+    registry.register(GetNewsHeadlinesTool())
     registry.register(ListUserMemoriesTool())
     registry.register(ListUserTasksTool())
     registry.register(GetYouTubeChannelStatsTool())

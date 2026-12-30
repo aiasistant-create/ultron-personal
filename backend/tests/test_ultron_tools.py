@@ -20,6 +20,9 @@ def test_builtin_registry_all_read_only():
     assert {
         "get_daily_briefing",
         "get_stock_quote",
+        "get_weather",
+        "get_currency_rate",
+        "get_news_headlines",
         "list_user_memories",
         "list_user_tasks",
         "get_youtube_channel_stats",
@@ -52,7 +55,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 6
+    assert len(decls) == 9
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -310,4 +313,101 @@ async def test_stock_quote_falls_back_to_cnbc_on_yahoo_429():
     assert data["price"] == 1221.0
     assert data["currency"] == "INR"
     assert data["change"] == -9.4
+
+
+@pytest.mark.asyncio
+async def test_ping_endpoint_lightweight(async_client):
+    res = await async_client.get("/api/ping")
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_weather_currency_and_news_tools_mocked():
+    from app.tools.builtin.news_tool import parse_rss_headlines
+
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # 1. Weather tool (Open-Meteo geocoding + forecast)
+    geo_res = MagicMock()
+    geo_res.status_code = 200
+    geo_res.json.return_value = {
+        "results": [{"name": "Pune", "admin1": "Maharashtra", "country": "India", "latitude": 18.52, "longitude": 73.85}]
+    }
+    wx_res = MagicMock()
+    wx_res.status_code = 200
+    wx_res.json.return_value = {
+        "current": {
+            "temperature_2m": 31.5,
+            "apparent_temperature": 31.0,
+            "relative_humidity_2m": 30,
+            "wind_speed_10m": 6.2,
+            "weather_code": 1,
+            "time": "2026-12-30T15:00",
+        }
+    }
+    mock_wx_client = AsyncMock()
+    mock_wx_client.get.side_effect = [geo_res, wx_res]
+    mock_wx_client.__aenter__.return_value = mock_wx_client
+    mock_wx_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.weather_tool.httpx.AsyncClient", return_value=mock_wx_client):
+        w_out = await dispatcher.dispatch(
+            ToolCall(call_id="w1", name="get_weather", arguments={"city": "Pune"}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert w_out.success is True
+    w_data = json.loads(w_out.output)
+    assert w_data["city"] == "Pune"
+    assert w_data["temperature_c"] == 31.5
+    assert w_data["condition"] == "Mainly clear"
+
+    # 2. Currency tool (open.er-api.com)
+    fx_res = MagicMock()
+    fx_res.status_code = 200
+    fx_res.json.return_value = {"rates": {"INR": 93.5}, "time_last_update_utc": "Wed, 30 Dec 2026"}
+    mock_fx_client = AsyncMock()
+    mock_fx_client.get.return_value = fx_res
+    mock_fx_client.__aenter__.return_value = mock_fx_client
+    mock_fx_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.currency_tool.httpx.AsyncClient", return_value=mock_fx_client):
+        c_out = await dispatcher.dispatch(
+            ToolCall(
+                call_id="fx1",
+                name="get_currency_rate",
+                arguments={"base_currency": "usd", "target_currency": "inr", "amount": 10},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+    assert c_out.success is True
+    c_data = json.loads(c_out.output)
+    assert c_data["converted_amount"] == 935.0
+
+    # 3. News RSS parser + DTD safety check
+    assert parse_rss_headlines("<!DOCTYPE foo><rss></rss>") == []
+    rss_xml = (
+        "<rss><channel>"
+        "<item><title>AI Breakthrough</title><source>TechDaily</source><pubDate>Today</pubDate></item>"
+        "</channel></rss>"
+    )
+    news_res = MagicMock()
+    news_res.status_code = 200
+    news_res.text = rss_xml
+    mock_news_client = AsyncMock()
+    mock_news_client.get.return_value = news_res
+    mock_news_client.__aenter__.return_value = mock_news_client
+    mock_news_client.__aexit__.return_value = False
+
+    with patch("app.tools.builtin.news_tool.httpx.AsyncClient", return_value=mock_news_client):
+        n_out = await dispatcher.dispatch(
+            ToolCall(call_id="n1", name="get_news_headlines", arguments={"topic": "AI", "limit": 3}, provider="gemini"),
+            tracker=TurnExecutionTracker(),
+        )
+    assert n_out.success is True
+    n_data = json.loads(n_out.output)
+    assert n_data["count"] == 1
+    assert n_data["headlines"][0]["title"] == "AI Breakthrough"
 
