@@ -413,7 +413,7 @@ async def test_weather_currency_and_news_tools_mocked():
 
 
 @pytest.mark.asyncio
-async def test_gemini_retries_on_503_with_flash_latest_fallback():
+async def test_gemini_retries_on_503_with_fast_fallback():
     from app.core.config import get_settings
     from app.providers.gemini_provider import GeminiProvider
     from app.schemas.chat import ChatMessage
@@ -443,7 +443,43 @@ async def test_gemini_retries_on_503_with_flash_latest_fallback():
                 [ChatMessage(role="user", content="Hello")]
             )
         assert text == "Recovered response, Sir."
-        assert used_model == "gemini-flash-latest"
+        assert used_model == "gemini-3-flash-preview"
+        assert mock_client.post.call_count == 2
+    finally:
+        settings.GEMINI_ENABLED = False
+        settings.GEMINI_API_KEY = None
+
+
+@pytest.mark.asyncio
+async def test_gemini_retries_on_timeout_with_fallback():
+    import httpx
+
+    from app.core.config import get_settings
+    from app.providers.gemini_provider import GeminiProvider
+    from app.schemas.chat import ChatMessage
+
+    settings = get_settings()
+    settings.GEMINI_ENABLED = True
+    settings.GEMINI_API_KEY = "test-key"
+
+    res_200 = MagicMock()
+    res_200.status_code = 200
+    res_200.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "Recovered after timeout, Sir."}]}}]
+    }
+
+    mock_client = AsyncMock()
+    mock_client.post.side_effect = [httpx.ReadTimeout("timed out"), res_200]
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    try:
+        with patch("app.providers.gemini_provider.httpx.AsyncClient", return_value=mock_client):
+            text, used_model = await GeminiProvider().generate_response(
+                [ChatMessage(role="user", content="Hello")]
+            )
+        assert text == "Recovered after timeout, Sir."
+        assert used_model == "gemini-3-flash-preview"
         assert mock_client.post.call_count == 2
     finally:
         settings.GEMINI_ENABLED = False

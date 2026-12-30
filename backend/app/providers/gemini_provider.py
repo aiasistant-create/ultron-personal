@@ -25,6 +25,7 @@ from app.tools.registry import ToolRegistry
 logger = logging.getLogger("ambrose.providers.gemini")
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_FALLBACK_MODELS = ("gemini-3-flash-preview", "gemini-3.1-flash-lite-preview")
 
 
 def _sanitize_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -114,35 +115,53 @@ class GeminiProvider(LLMProvider):
         selected_model: str,
         payload: dict[str, Any],
     ) -> tuple[httpx.Response, str]:
-        """Post generateContent with one fallback retry on transient 502/503/504 errors."""
+        """Post generateContent with fast fallback retry on timeout or transient HTTP errors."""
         candidates = [selected_model]
-        if selected_model != "gemini-flash-latest":
-            candidates.append("gemini-flash-latest")
-        else:
-            candidates.append(selected_model)
+        for fb in GEMINI_FALLBACK_MODELS:
+            if fb not in candidates:
+                candidates.append(fb)
 
+        per_attempt_timeout = min(float(self.settings.GEMINI_TIMEOUT_SECONDS), 16.0)
         last_res: httpx.Response | None = None
+        last_exc: httpx.TimeoutException | None = None
         used_model = selected_model
+
         for idx, model_name in enumerate(candidates):
             url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent"
-            res = await client.post(
-                url,
-                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-                json=payload,
-            )
+            try:
+                res = await client.post(
+                    url,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=per_attempt_timeout,
+                )
+            except httpx.TimeoutException as exc:
+                last_exc = exc
+                if idx == len(candidates) - 1:
+                    raise
+                logger.warning(
+                    "Gemini timeout after %.1fs on %s; failing over to %s",
+                    per_attempt_timeout,
+                    model_name,
+                    candidates[idx + 1],
+                )
+                continue
+
             last_res = res
             used_model = model_name
-            if res.status_code not in (502, 503, 504) or idx == len(candidates) - 1:
+            if res.status_code not in (429, 502, 503, 504) or idx == len(candidates) - 1:
                 break
             logger.warning(
-                "Gemini HTTP %d on %s; retrying with %s",
+                "Gemini HTTP %d on %s; failing over to %s",
                 res.status_code,
                 model_name,
                 candidates[idx + 1],
             )
-            await asyncio.sleep(0.7)
+            await asyncio.sleep(0.4)
 
-        assert last_res is not None
+        if last_res is None:
+            assert last_exc is not None
+            raise last_exc
         return last_res, used_model
 
     async def get_status(self) -> ProviderStatus:
