@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes_actions import router as actions_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_health import router as health_router
 from app.api.routes_media import router as media_router
@@ -63,6 +64,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(voice_router)
     app.include_router(media_router)
+    app.include_router(actions_router)
     app.include_router(memory_router)
     app.include_router(tasks_router)
 

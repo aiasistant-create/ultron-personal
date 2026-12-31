@@ -6,6 +6,7 @@
  */
 
 import { loadUltronSettings } from "@/lib/storage";
+import { renderAiVideoWebm } from "@/lib/videoStudio";
 
 const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -87,7 +88,9 @@ export interface ChatActionItem {
     | "create_file"
     | "system_action"
     | "show_image"
-    | "generate_video";
+    | "generate_video"
+    | "video_studio"
+    | "send_email";
   label: string;
   url?: string;
   command?: string;
@@ -106,9 +109,15 @@ export interface ChatActionItem {
   text?: string;
   prompt?: string;
   duration?: number;
+  scene_prompts?: string[];
+  scene_captions?: string[];
+  to_email?: string;
+  subject?: string;
+  body?: string;
   requires_confirmation?: boolean;
   status_text?: string;
   video_url?: string;
+  image_blob_url?: string;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -141,6 +150,24 @@ function triggerBrowserDownload(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+export async function requestGeneratedImageBlob(
+  prompt: string,
+  width: number = 1024,
+  height: number = 1024
+): Promise<Blob> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/media/image`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ prompt, width, height }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Image generation failed: HTTP ${res.status}`);
+  }
+  return res.blob();
+}
+
 export async function requestGeneratedVideo(
   prompt: string,
   duration: number = 4
@@ -161,14 +188,38 @@ export async function requestGeneratedVideo(
 
 export async function executeClientAction(
   action: ChatActionItem
-): Promise<{ ok: boolean; detail?: string; videoUrl?: string }> {
+): Promise<{ ok: boolean; detail?: string; videoUrl?: string; imageBlobUrl?: string }> {
   if (typeof window === "undefined") return { ok: false };
   if (action.type === "open_url" && action.url) {
     await openSafeExternalUrl(action.url);
     return { ok: true, detail: `Opened ${action.label}` };
   }
   if (action.type === "show_image") {
+    if (action.prompt && action.url?.includes("image.pollinations.ai")) {
+      try {
+        const blob = await requestGeneratedImageBlob(action.prompt, 1024, 1024);
+        const blobUrl = URL.createObjectURL(blob);
+        return { ok: true, detail: "Image ready", imageBlobUrl: blobUrl };
+      } catch {
+        return { ok: true, detail: "Loaded external preview" };
+      }
+    }
     return { ok: true, detail: "Image preview ready" };
+  }
+  if (action.type === "video_studio" && action.scene_prompts && action.scene_prompts.length > 0) {
+    try {
+      const videoUrl = await renderAiVideoWebm(
+        action.scene_prompts,
+        action.scene_captions || [],
+        action.duration ?? 6
+      );
+      return { ok: true, detail: "AI WebM video rendered", videoUrl };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : "Video rendering failed.",
+      };
+    }
   }
   if (action.type === "generate_video" && action.prompt) {
     try {
@@ -178,6 +229,30 @@ export async function executeClientAction(
       return {
         ok: false,
         detail: err instanceof Error ? err.message : "Video generation failed.",
+      };
+    }
+  }
+  if (action.type === "send_email" && action.to_email && action.subject && action.body) {
+    try {
+      const { baseUrl, headers } = getClientConfig();
+      const res = await fetch(`${baseUrl}/api/actions/send-email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          to_email: action.to_email,
+          subject: action.subject,
+          body: action.body,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Email failed: HTTP ${res.status}`);
+      }
+      return { ok: true, detail: `Email sent to ${action.to_email}` };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : "Email send failed.",
       };
     }
   }

@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     # Optional Third-Party Video Generation API Key (Pollinations)
     POLLINATIONS_API_KEY: str | None = None
 
+    # Optional Gmail / SMTP Email Sending (Requires explicit UI click confirmation)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 465
+    SMTP_USER: str | None = None
+    SMTP_APP_PASSWORD: str | None = None
+
     # Google OAuth (YouTube + Calendar - Backend Only, Optional)
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None

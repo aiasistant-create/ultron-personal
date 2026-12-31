@@ -27,8 +27,12 @@ def test_builtin_registry_all_read_only():
         "define_word",
         "generate_image",
         "generate_video",
+        "generate_qr_code",
+        "convert_timezone",
         "read_webpage",
         "open_web_url",
+        "send_email",
+        "create_calendar_event",
         "control_desktop_media",
         "launch_desktop_app",
         "request_app_install",
@@ -69,7 +73,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 23
+    assert len(decls) == 27
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -955,7 +959,8 @@ async def test_media_gen_and_webpage_reader_tools(async_client):
         )
         assert vid_kit.success is True
         vk_data = json.loads(vid_kit.output)
-        assert vk_data["action"] == "video_kit"
+        assert vk_data["action"] == "video_studio"
+        assert len(vk_data["scene_prompts"]) == 3
         assert vk_data["space_url"].startswith("https://huggingface.co/spaces/")
 
         # /api/media/video returns 503 cleanly when key unconfigured
@@ -1024,4 +1029,108 @@ async def test_media_gen_and_webpage_reader_tools(async_client):
     assert p_data["title"] == "Test Doc"
     assert "Article body text." in p_data["content"]
     assert "alert(1)" not in p_data["content"]
+
+
+@pytest.mark.asyncio
+async def test_email_calendar_qr_and_timezone_tools(async_client):
+    from app.core.config import get_settings
+
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # 1. QR Code generator blocks secrets and generates public QR image
+    qr_bad = await dispatcher.dispatch(
+        ToolCall(
+            call_id="qr-bad",
+            name="generate_qr_code",
+            arguments={"data": "sk-1234567890abcdefghijklmnop"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert qr_bad.success is False
+    assert qr_bad.error_code == "SECRET_BLOCKED"
+
+    qr_ok = await dispatcher.dispatch(
+        ToolCall(
+            call_id="qr-ok",
+            name="generate_qr_code",
+            arguments={"data": "https://ambroseai.vercel.app"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert qr_ok.success is True
+    assert json.loads(qr_ok.output)["action"] == "show_image"
+
+    # 2. Timezone converter (IST -> EST)
+    tz_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="tz1",
+            name="convert_timezone",
+            arguments={"from_tz": "IST", "to_tz": "EST", "time_iso": "2026-12-31T18:00"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert tz_res.success is True
+    tz_data = json.loads(tz_res.output)
+    assert tz_data["from_timezone"] == "Asia/Kolkata"
+    assert tz_data["to_timezone"] == "America/New_York"
+
+    # 3. Google Calendar pre-filled template URL
+    cal_res = await dispatcher.dispatch(
+        ToolCall(
+            call_id="cal-w1",
+            name="create_calendar_event",
+            arguments={"title": "ULTRON Review", "start_iso": "2026-12-31T16:00", "duration_minutes": 45},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert cal_res.success is True
+    assert "calendar.google.com/calendar/render" in json.loads(cal_res.output)["url"]
+
+    # 4. Email fallback to Gmail compose when SMTP unconfigured, and confirmed SMTP when configured
+    settings = get_settings()
+    orig_u, orig_p = settings.SMTP_USER, settings.SMTP_APP_PASSWORD
+    settings.SMTP_USER = None
+    settings.SMTP_APP_PASSWORD = None
+    try:
+        mail_draft = await dispatcher.dispatch(
+            ToolCall(
+                call_id="em1",
+                name="send_email",
+                arguments={"to_email": "friend@example.com", "subject": "Hello", "body": "Hi from ULTRON"},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+        assert mail_draft.success is True
+        assert "mail.google.com/mail" in json.loads(mail_draft.output)["url"]
+
+        no_smtp = await async_client.post(
+            "/api/actions/send-email",
+            json={"to_email": "friend@example.com", "subject": "Hi", "body": "Test"},
+        )
+        assert no_smtp.status_code == 503
+
+        settings.SMTP_USER = "me@gmail.com"
+        settings.SMTP_APP_PASSWORD = "app-password-placeholder"
+        mail_smtp = await dispatcher.dispatch(
+            ToolCall(
+                call_id="em2",
+                name="send_email",
+                arguments={"to_email": "friend@example.com", "subject": "Hello", "body": "Hi from ULTRON"},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+        assert mail_smtp.success is True
+        m_data = json.loads(mail_smtp.output)
+        assert m_data["action"] == "send_email"
+        assert m_data["requires_confirmation"] is True
+    finally:
+        settings.SMTP_USER = orig_u
+        settings.SMTP_APP_PASSWORD = orig_p
 

@@ -162,6 +162,9 @@ export default function UltronDashboard() {
                                   ...a,
                                   status_text: feedback,
                                   ...(execRes.videoUrl ? { video_url: execRes.videoUrl } : {}),
+                                  ...(execRes.imageBlobUrl
+                                    ? { image_blob_url: execRes.imageBlobUrl }
+                                    : {}),
                                 }
                               : a
                           ),

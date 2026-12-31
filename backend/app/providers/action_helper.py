@@ -138,6 +138,42 @@ def collect_client_action(
                 duration=int(parsed_out.get("duration") or 4),
             )
         )
+    elif act_type == "video_studio" and isinstance(parsed_out.get("scene_prompts"), list):
+        actions.append(
+            ChatAction(
+                type="video_studio",
+                label=str(parsed_out.get("label") or "Render Free AI Video (.webm)"),
+                prompt=parsed_out.get("prompt") if isinstance(parsed_out.get("prompt"), str) else None,
+                duration=int(parsed_out.get("duration") or 6),
+                scene_prompts=[str(p) for p in parsed_out["scene_prompts"][:3]],
+                scene_captions=[
+                    str(c) for c in (parsed_out.get("scene_captions") or [])[:3]
+                ],
+            )
+        )
+        if (
+            isinstance(parsed_out.get("space_url"), str)
+            and parsed_out["space_url"].startswith("https://")
+        ):
+            actions.append(
+                ChatAction(
+                    type="open_url",
+                    label="Open Free HuggingFace LTX-Video Space",
+                    url=parsed_out["space_url"],
+                    requires_confirmation=True,
+                )
+            )
+    elif act_type == "send_email" and isinstance(parsed_out.get("to_email"), str):
+        actions.append(
+            ChatAction(
+                type="send_email",
+                label=str(parsed_out.get("label") or "Confirm Send Email"),
+                to_email=parsed_out["to_email"],
+                subject=str(parsed_out.get("subject") or ""),
+                body=str(parsed_out.get("body") or ""),
+                requires_confirmation=True,
+            )
+        )
     elif act_type == "video_kit":
         if (
             isinstance(parsed_out.get("preview_image_url"), str)

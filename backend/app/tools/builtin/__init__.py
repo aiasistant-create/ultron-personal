@@ -5,6 +5,7 @@ governed by AMBROSE's default-deny ToolDispatcher.
 """
 
 from app.tools.builtin.calendar_tool import GetCalendarEventsTool
+from app.tools.builtin.communication_tools import CreateCalendarEventTool, SendEmailTool
 from app.tools.builtin.currency_tool import GetCurrencyRateTool
 from app.tools.builtin.datetime_briefing import GetDailyBriefingTool
 from app.tools.builtin.desktop_control_tool import (
@@ -26,6 +27,7 @@ from app.tools.builtin.memory_tasks_tools import (
 )
 from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
+from app.tools.builtin.utility_tools import ConvertTimezoneTool, GenerateQrCodeTool
 from app.tools.builtin.weather_tool import GetWeatherTool
 from app.tools.builtin.web_launcher_tool import OpenWebUrlTool
 from app.tools.builtin.web_reader_tool import ReadWebpageTool
@@ -45,8 +47,12 @@ def build_default_tool_registry() -> ToolRegistry:
     registry.register(DefineWordTool())
     registry.register(GenerateImageTool())
     registry.register(GenerateVideoTool())
+    registry.register(GenerateQrCodeTool())
+    registry.register(ConvertTimezoneTool())
     registry.register(ReadWebpageTool())
     registry.register(OpenWebUrlTool())
+    registry.register(SendEmailTool())
+    registry.register(CreateCalendarEventTool())
     registry.register(ControlDesktopMediaTool())
     registry.register(LaunchDesktopAppTool())
     registry.register(InstallAppTool())

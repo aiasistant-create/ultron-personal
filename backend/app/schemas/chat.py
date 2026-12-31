@@ -62,6 +62,8 @@ class ChatAction(BaseModel):
         "system_action",
         "show_image",
         "generate_video",
+        "video_studio",
+        "send_email",
     ]
     label: str
     url: str | None = None
@@ -81,6 +83,11 @@ class ChatAction(BaseModel):
     text: str | None = None
     prompt: str | None = None
     duration: int | None = None
+    scene_prompts: list[str] = Field(default_factory=list)
+    scene_captions: list[str] = Field(default_factory=list)
+    to_email: str | None = None
+    subject: str | None = None
+    body: str | None = None
     requires_confirmation: bool = False
 
 
