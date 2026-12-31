@@ -108,6 +108,8 @@ export interface ChatActionItem {
   sys_action?: string;
   text?: string;
   prompt?: string;
+  width?: number;
+  height?: number;
   duration?: number;
   scene_prompts?: string[];
   scene_captions?: string[];
@@ -118,6 +120,7 @@ export interface ChatActionItem {
   status_text?: string;
   video_url?: string;
   image_blob_url?: string;
+  image_mime?: string;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -186,9 +189,29 @@ export async function requestGeneratedVideo(
   return URL.createObjectURL(blob);
 }
 
+export async function tryDirectImageFetch(
+  url: string,
+  timeoutMs: number = 6500
+): Promise<Blob | null> {
+  if (!url.startsWith("https://")) return null;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const ctype = res.headers.get("content-type") || "";
+    if (!ctype.startsWith("image/")) return null;
+    return await res.blob();
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function executeClientAction(
   action: ChatActionItem
-): Promise<{ ok: boolean; detail?: string; videoUrl?: string; imageBlobUrl?: string }> {
+): Promise<{ ok: boolean; detail?: string; videoUrl?: string; imageBlobUrl?: string; imageMime?: string }> {
   if (typeof window === "undefined") return { ok: false };
   if (action.type === "open_url" && action.url) {
     await openSafeExternalUrl(action.url);
@@ -196,12 +219,33 @@ export async function executeClientAction(
   }
   if (action.type === "show_image") {
     if (action.prompt && action.url?.includes("image.pollinations.ai")) {
+      const cleanDirectUrl = action.url.replace("&enhance=true", "");
+      const directBlob = await tryDirectImageFetch(cleanDirectUrl, 6500);
+      if (directBlob) {
+        return {
+          ok: true,
+          detail: "AI Image ready",
+          imageBlobUrl: URL.createObjectURL(directBlob),
+          imageMime: directBlob.type || "image/jpeg",
+        };
+      }
       try {
-        const blob = await requestGeneratedImageBlob(action.prompt, 1024, 1024);
-        const blobUrl = URL.createObjectURL(blob);
-        return { ok: true, detail: "Image ready", imageBlobUrl: blobUrl };
-      } catch {
-        return { ok: true, detail: "Loaded external preview" };
+        const proxyBlob = await requestGeneratedImageBlob(
+          action.prompt,
+          action.width ?? 1024,
+          action.height ?? 1024
+        );
+        return {
+          ok: true,
+          detail: "AI Visual ready",
+          imageBlobUrl: URL.createObjectURL(proxyBlob),
+          imageMime: proxyBlob.type || "image/svg+xml",
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          detail: err instanceof Error ? err.message : "Image generation unavailable.",
+        };
       }
     }
     return { ok: true, detail: "Image preview ready" };

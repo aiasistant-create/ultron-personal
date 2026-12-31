@@ -1,10 +1,10 @@
 /**
  * Free Client-Side AI Video Studio Renderer.
- * Combines backend-proxied AI scene images (CORS-safe Blobs) with Canvas 2D
- * Ken Burns zoom/pan, crossfades, and subtitle captions into a playable/downloadable .webm clip.
+ * Combines AI scene visuals (direct keyless / backend-proxied / Gemini AI SVG / procedural canvas fallback)
+ * with Canvas 2D Ken Burns zoom/pan, crossfades, and subtitle captions into a playable .webm clip.
  */
 
-import { requestGeneratedImageBlob } from "@/lib/api";
+import { requestGeneratedImageBlob, tryDirectImageFetch } from "@/lib/api";
 
 async function loadBlobImage(blob: Blob): Promise<HTMLImageElement> {
   const objUrl = URL.createObjectURL(blob);
@@ -22,6 +22,69 @@ async function loadBlobImage(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
+async function resolveSceneImage(prompt: string, index: number): Promise<HTMLImageElement | null> {
+  try {
+    // Only attempt direct Pollinations for scene 0 (respects 1 req/45s free tier); others use backend Gemini SVG/proxy
+    if (index === 0) {
+      const encoded = encodeURIComponent(prompt.trim());
+      const directUrl = `https://image.pollinations.ai/prompt/${encoded}?width=1280&height=720&nologo=true`;
+      const directBlob = await tryDirectImageFetch(directUrl, 6000);
+      if (directBlob) {
+        return await loadBlobImage(directBlob);
+      }
+    }
+    const proxyBlob = await requestGeneratedImageBlob(prompt, 1280, 720);
+    return await loadBlobImage(proxyBlob);
+  } catch {
+    return null;
+  }
+}
+
+function drawProceduralScene(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  sceneIdx: number,
+  progress: number,
+  alpha: number
+): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const palettes = [
+    ["#060108", "#2d0724", "#dc2626"],
+    ["#030712", "#1e1b4b", "#f87171"],
+    ["#090205", "#450a0a", "#ef4444"],
+  ];
+  const [c1, c2, c3] = palettes[sceneIdx % palettes.length];
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, c1);
+  bg.addColorStop(1, c2);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Moving orbital glow + starfield
+  const cx = w * (0.45 + progress * 0.12);
+  const cy = h * (0.42 - sceneIdx * 0.04);
+  const rad = ctx.createRadialGradient(cx, cy, 12, cx, cy, 340);
+  rad.addColorStop(0, "rgba(254, 202, 202, 0.9)");
+  rad.addColorStop(0.35, c3);
+  rad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = rad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 340, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < 42; i++) {
+    const sx = ((i * 197 + sceneIdx * 89 + progress * 90) % w);
+    const sy = ((i * 131 + sceneIdx * 53) % (h - 140)) + 20;
+    ctx.fillStyle = `rgba(255,255,255,${0.35 + (i % 5) * 0.12})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 1 + (i % 3) * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawCoverZoom(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -32,7 +95,9 @@ function drawCoverZoom(
 ): void {
   ctx.save();
   ctx.globalAlpha = alpha;
-  const imgRatio = img.width / Math.max(1, img.height);
+  const srcW = Math.max(1, img.naturalWidth || img.width || w);
+  const srcH = Math.max(1, img.naturalHeight || img.height || h);
+  const imgRatio = srcW / srcH;
   const canvasRatio = w / h;
   let baseW = w;
   let baseH = h;
@@ -61,10 +126,7 @@ export async function renderAiVideoWebm(
   }
 
   const prompts = scenePrompts.slice(0, 3);
-  const blobs = await Promise.all(
-    prompts.map((p) => requestGeneratedImageBlob(p, 1280, 720))
-  );
-  const images = await Promise.all(blobs.map(loadBlobImage));
+  const images = await Promise.all(prompts.map((p, idx) => resolveSceneImage(p, idx)));
 
   const canvas = document.createElement("canvas");
   canvas.width = 1280;
@@ -88,7 +150,7 @@ export async function renderAiVideoWebm(
   };
 
   const totalMs = Math.max(3000, Math.min(15000, durationSeconds * 1000));
-  const sceneCount = images.length;
+  const sceneCount = Math.max(1, images.length);
   const sceneMs = totalMs / sceneCount;
 
   const donePromise = new Promise<string>((resolve) => {
@@ -105,7 +167,7 @@ export async function renderAiVideoWebm(
     const timer = window.setInterval(() => {
       const elapsed = performance.now() - startTs;
       const progress = Math.min(1, elapsed / totalMs);
-      const sceneFloat = Math.min(sceneCount - 0.0001, (elapsed / sceneMs));
+      const sceneFloat = Math.min(sceneCount - 0.0001, elapsed / sceneMs);
       const idx = Math.floor(sceneFloat);
       const localProgress = sceneFloat - idx;
 
@@ -113,11 +175,21 @@ export async function renderAiVideoWebm(
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       const zoom = 1.0 + localProgress * 0.1;
-      drawCoverZoom(ctx, images[idx], canvas.width, canvas.height, zoom, 1.0);
+      const currImg = images[idx];
+      if (currImg) {
+        drawCoverZoom(ctx, currImg, canvas.width, canvas.height, zoom, 1.0);
+      } else {
+        drawProceduralScene(ctx, canvas.width, canvas.height, idx, localProgress, 1.0);
+      }
 
       if (localProgress > 0.78 && idx + 1 < sceneCount) {
         const fade = (localProgress - 0.78) / 0.22;
-        drawCoverZoom(ctx, images[idx + 1], canvas.width, canvas.height, 1.0, fade);
+        const nextImg = images[idx + 1];
+        if (nextImg) {
+          drawCoverZoom(ctx, nextImg, canvas.width, canvas.height, 1.0, fade);
+        } else {
+          drawProceduralScene(ctx, canvas.width, canvas.height, idx + 1, 0, fade);
+        }
       }
 
       // Dark bottom subtitle gradient + caption

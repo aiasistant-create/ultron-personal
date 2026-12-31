@@ -127,6 +127,8 @@ def collect_client_action(
                 label=str(parsed_out.get("label") or "Open Full Image"),
                 url=parsed_out["url"],
                 prompt=parsed_out.get("prompt") if isinstance(parsed_out.get("prompt"), str) else None,
+                width=int(parsed_out["width"]) if isinstance(parsed_out.get("width"), int) else None,
+                height=int(parsed_out["height"]) if isinstance(parsed_out.get("height"), int) else None,
             )
         )
     elif act_type == "generate_video" and isinstance(parsed_out.get("prompt"), str):

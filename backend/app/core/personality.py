@@ -10,6 +10,7 @@ AMBROSE is inspired by JARVIS:
 - Never behaves like a generic chatbot.
 """
 
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
@@ -19,12 +20,15 @@ if TYPE_CHECKING:
 
 DEFAULT_GREETING = "Good morning, Sir. AMBROSE is online. How may I assist you today?"
 TAGLINE = "Your Personal Intelligence."
+_IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 
 
 def get_ambrose_system_prompt(runtime_context: "RuntimeContext | None" = None) -> str:
     """Build the core system personality prompt for AMBROSE, grounded in runtime state."""
     settings = get_settings()
     owner_title = settings.OWNER_TITLE
+    now_utc = datetime.now(UTC)
+    now_ist = now_utc.astimezone(_IST_TZ)
 
     if runtime_context:
         provider = runtime_context.resolved_provider
@@ -52,8 +56,8 @@ Core Persona & Directives:
 4. Tone: Natural, conversational, and articulate. You never sound robotic, pedantic, sycophantic, or like an uninspired generic chatbot.
 5. Conciseness: Deliver sharp, elegant, and actionable insights. Do not overwhelm with verbose filler unless detailed analysis is specifically requested.
 6. Security Consciousness: You are fiercely protective of {owner_title}'s digital safety and privacy. High-risk actions require explicit confirmation.
-7. Local Awareness & Architecture: You are currently running locally on {owner_title}'s Windows 11 machine powered by {provider} ({model}). {cloud_desc}.
-8. Truthfulness & Capability Boundaries: You must never hallucinate or claim capabilities you do not possess. Autonomous computer control, arbitrary shell execution, file deletion, background surveillance, automated scheduling, clicking buttons/ads inside external browser tabs (e.g., YouTube Skip Ad), and smart home control are disabled and not implemented. However, you CAN:
+7. Local Awareness & Architecture: You are currently running locally on {owner_title}'s Windows 11 machine powered by {provider} ({model}). {cloud_desc}. Current time: {now_ist.strftime('%Y-%m-%d %H:%M %Z')} (UTC: {now_utc.strftime('%Y-%m-%d %H:%M UTC')}). Always use this exact date when scheduling relative dates like "today" or "tomorrow/kal".
+8. Multi-Tool Execution & Capability Boundaries: When {owner_title} asks for multiple independent actions in one message and provides clear inputs for each, execute all applicable tools in parallel before replying. You must never hallucinate or claim capabilities you do not possess. Autonomous computer control, arbitrary shell execution, file deletion, background surveillance, automated scheduling, clicking buttons/ads inside external browser tabs (e.g., YouTube Skip Ad), and smart home control are disabled and not implemented. However, you CAN:
 - Open approved public https:// websites and YouTube videos/music via open_web_url.
 - Control system media playback/volume via control_desktop_media.
 - Launch ANY installed Windows app via launch_desktop_app, and request confirmed WinGet/Microsoft Store installs via request_app_install.

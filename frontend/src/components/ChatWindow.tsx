@@ -76,6 +76,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const bottomRef = useRef<HTMLDivElement>(null);
   const [actionStatus, setActionStatus] = useState<Record<string, string>>({});
   const [generatedVideos, setGeneratedVideos] = useState<Record<string, string>>({});
+  const [generatedImages, setGeneratedImages] = useState<Record<string, { url: string; mime?: string }>>({});
 
   const handleRunAction = async (key: string, act: ChatActionItem) => {
     setActionStatus((prev) => ({
@@ -92,6 +93,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const res = await executeClientAction(act);
     if (res.videoUrl) {
       setGeneratedVideos((prev) => ({ ...prev, [key]: res.videoUrl! }));
+    }
+    if (res.imageBlobUrl) {
+      setGeneratedImages((prev) => ({
+        ...prev,
+        [key]: { url: res.imageBlobUrl!, mime: res.imageMime },
+      }));
     }
     setActionStatus((prev) => ({
       ...prev,
@@ -262,7 +269,29 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <div className="flex flex-col gap-2 mt-2.5 pt-2 border-t border-red-950/50">
                   {msg.actions.map((act, idx) => {
                     if (act.type === "show_image" && (act.image_blob_url || act.url)) {
-                      const displaySrc = act.image_blob_url || act.url!;
+                      const localImg = generatedImages[`${msg.id}-${idx}`];
+                      const isPollinationsPending =
+                        Boolean(act.url?.includes("image.pollinations.ai")) &&
+                        !act.image_blob_url &&
+                        !localImg &&
+                        !act.status_text;
+                      if (isPollinationsPending) {
+                        return (
+                          <div
+                            key={`${msg.id}-img-${idx}`}
+                            className="rounded-xl border border-red-900/40 bg-black/50 px-4 py-8 text-center text-xs font-mono text-red-300/80 animate-pulse"
+                          >
+                            Rendering AI visual...
+                          </div>
+                        );
+                      }
+                      const displaySrc = localImg?.url || act.image_blob_url || act.url!;
+                      const mime = localImg?.mime || act.image_mime || "";
+                      const dlName = mime.includes("svg")
+                        ? "ultron-visual.svg"
+                        : mime.includes("png")
+                        ? "ultron-visual.png"
+                        : "ultron-image.jpg";
                       return (
                         <div key={`${msg.id}-img-${idx}`} className="space-y-1.5">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -273,13 +302,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           />
                           <a
                             href={displaySrc}
-                            download={act.image_blob_url ? "ultron-image.jpg" : undefined}
+                            download={localImg?.url || act.image_blob_url ? dlName : undefined}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-500/40 bg-red-950/60 hover:bg-red-900/70 text-red-100 text-[11px] font-mono transition"
                           >
                             <ImageIcon className="w-3.5 h-3.5 text-red-400" />
-                            <span>{act.image_blob_url ? "Save / Open Image" : act.label || "Open Full Image"}</span>
+                            <span>{localImg?.url || act.image_blob_url ? "Save Image" : act.label || "Open Full Image"}</span>
                           </a>
                         </div>
                       );

@@ -82,6 +82,8 @@ class ChatAction(BaseModel):
     sys_action: str | None = None
     text: str | None = None
     prompt: str | None = None
+    width: int | None = None
+    height: int | None = None
     duration: int | None = None
     scene_prompts: list[str] = Field(default_factory=list)
     scene_captions: list[str] = Field(default_factory=list)

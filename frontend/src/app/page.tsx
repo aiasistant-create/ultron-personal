@@ -163,7 +163,10 @@ export default function UltronDashboard() {
                                   status_text: feedback,
                                   ...(execRes.videoUrl ? { video_url: execRes.videoUrl } : {}),
                                   ...(execRes.imageBlobUrl
-                                    ? { image_blob_url: execRes.imageBlobUrl }
+                                    ? {
+                                        image_blob_url: execRes.imageBlobUrl,
+                                        image_mime: execRes.imageMime,
+                                      }
                                     : {}),
                                 }
                               : a

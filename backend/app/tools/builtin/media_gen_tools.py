@@ -79,7 +79,7 @@ class GenerateImageTool(BaseTool):
         encoded = quote(clean_prompt, safe="")
         img_url = (
             f"https://image.pollinations.ai/prompt/{encoded}"
-            f"?width={width}&height={height}&nologo=true&enhance=true"
+            f"?width={width}&height={height}&nologo=true"
         )
         payload = {
             "action": "show_image",

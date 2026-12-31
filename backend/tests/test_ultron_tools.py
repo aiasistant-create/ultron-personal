@@ -963,6 +963,30 @@ async def test_media_gen_and_webpage_reader_tools(async_client):
         assert len(vk_data["scene_prompts"]) == 3
         assert vk_data["space_url"].startswith("https://huggingface.co/spaces/")
 
+        # /api/media/image gracefully falls back (zero 402/502) when upstream Pollinations returns 402
+        poll_402 = MagicMock()
+        poll_402.status_code = 402
+        poll_402.headers = {}
+        mock_img_client = AsyncMock()
+        mock_img_client.get.return_value = poll_402
+        mock_img_client.__aenter__.return_value = mock_img_client
+        mock_img_client.__aexit__.return_value = False
+
+        orig_gem_en = settings.GEMINI_ENABLED
+        settings.GEMINI_ENABLED = False
+        try:
+            with patch("app.api.routes_media.httpx.AsyncClient", return_value=mock_img_client):
+                fb_img = await async_client.post(
+                    "/api/media/image",
+                    json={"prompt": "Space travel nebula", "width": 1280, "height": 720},
+                )
+            assert fb_img.status_code == 200
+            assert fb_img.headers["content-type"].startswith("image/svg+xml")
+            assert b"<svg" in fb_img.content
+            assert b"width=\"1280\"" in fb_img.content
+        finally:
+            settings.GEMINI_ENABLED = orig_gem_en
+
         # /api/media/video returns 503 cleanly when key unconfigured
         no_key_res = await async_client.post(
             "/api/media/video",
@@ -1133,4 +1157,20 @@ async def test_email_calendar_qr_and_timezone_tools(async_client):
     finally:
         settings.SMTP_USER = orig_u
         settings.SMTP_APP_PASSWORD = orig_p
+
+    from app.api.routes_media import _sanitize_svg
+    from app.core.personality import get_ambrose_system_prompt
+
+    # Sanitizer strips dangerous tags/events while preserving dimensions
+    dirty = '<svg onload="alert(1)"><script>evil()</script><rect width="10" height="10"/></svg>'
+    cleaned = _sanitize_svg(dirty, 800, 600)
+    assert cleaned is not None
+    assert "<script" not in cleaned
+    assert "onload" not in cleaned
+    assert 'width="800"' in cleaned
+
+    # Personality prompt grounds Gemini with current date/time
+    sys_prompt = get_ambrose_system_prompt()
+    assert "Current time:" in sys_prompt
+    assert "IST" in sys_prompt
 

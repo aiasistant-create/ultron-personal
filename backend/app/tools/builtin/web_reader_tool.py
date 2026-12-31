@@ -49,40 +49,41 @@ class _TextExtractor(HTMLParser):
             self.text_parts.append(cleaned)
 
 
-def _is_public_https_url(raw_url: str, resolve_dns: bool = True) -> bool:
-    """Reject non-HTTPS, localhost, private/link-local IPs, and DNS records pointing inward."""
+def _check_public_https_url(raw_url: str, resolve_dns: bool = True) -> tuple[bool, str | None]:
+    """Validate public HTTPS URL and distinguish unsafe IPs from DNS resolution failures."""
     if not raw_url or len(raw_url) > 500:
-        return False
+        return False, "UNSAFE_URL"
     try:
         parsed = urlparse(raw_url.strip())
     except ValueError:
-        return False
+        return False, "UNSAFE_URL"
     if parsed.scheme.lower() != "https" or not parsed.hostname:
-        return False
+        return False, "UNSAFE_URL"
     host = parsed.hostname.lower().strip(".")
     if host in {"localhost"} or host.endswith(".local") or host.endswith(".internal"):
-        return False
+        return False, "UNSAFE_URL"
     try:
         ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+        safe = not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+        return (True, None) if safe else (False, "UNSAFE_URL")
     except ValueError:
         if "." not in host:
-            return False
+            return False, "UNSAFE_URL"
 
     if not resolve_dns:
-        return True
+        return True, None
     try:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except OSError:
-        return False
+        return False, "DOMAIN_UNREACHABLE"
     if not infos:
-        return False
+        return False, "DOMAIN_UNREACHABLE"
     for info in infos:
         addr = info[4][0]
         try:
             resolved_ip = ipaddress.ip_address(addr.split("%", 1)[0])
         except ValueError:
-            return False
+            return False, "UNSAFE_URL"
         if (
             resolved_ip.is_private
             or resolved_ip.is_loopback
@@ -90,8 +91,14 @@ def _is_public_https_url(raw_url: str, resolve_dns: bool = True) -> bool:
             or resolved_ip.is_reserved
             or resolved_ip.is_multicast
         ):
-            return False
-    return True
+            return False, "UNSAFE_URL"
+    return True, None
+
+
+def _is_public_https_url(raw_url: str, resolve_dns: bool = True) -> bool:
+    """Backward-compatible boolean wrapper for public HTTPS SSRF checks."""
+    ok, _ = _check_public_https_url(raw_url, resolve_dns=resolve_dns)
+    return ok
 
 
 class WebpageReadArgs(BaseModel):
@@ -117,13 +124,19 @@ class ReadWebpageTool(BaseTool):
     async def run(self, args: BaseModel, call_id: str) -> ToolResult:
         start = time.perf_counter()
         target = args.url.strip()
-        if not _is_public_https_url(target, resolve_dns=True):
+        is_ok, err_code = _check_public_https_url(target, resolve_dns=True)
+        if not is_ok:
+            msg = (
+                "Could not resolve domain name (DNS lookup failed). Please check the URL spelling."
+                if err_code == "DOMAIN_UNREACHABLE"
+                else "Blocked unsafe URL. Only public https:// webpages are allowed."
+            )
             return ToolResult(
                 tool_name=self.name,
                 call_id=call_id,
                 success=False,
-                output="Blocked unsafe URL. Only public https:// webpages are allowed.",
-                error_code="UNSAFE_URL",
+                output=msg,
+                error_code=err_code or "UNSAFE_URL",
                 execution_time_ms=round((time.perf_counter() - start) * 1000, 2),
             )
 
