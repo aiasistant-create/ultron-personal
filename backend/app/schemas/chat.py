@@ -60,6 +60,8 @@ class ChatAction(BaseModel):
         "complete_task",
         "create_file",
         "system_action",
+        "show_image",
+        "generate_video",
     ]
     label: str
     url: str | None = None
@@ -77,6 +79,8 @@ class ChatAction(BaseModel):
     open_after_create: bool = True
     sys_action: str | None = None
     text: str | None = None
+    prompt: str | None = None
+    duration: int | None = None
     requires_confirmation: bool = False
 
 

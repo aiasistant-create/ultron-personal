@@ -157,7 +157,13 @@ export default function UltronDashboard() {
                       ? {
                           ...m,
                           actions: m.actions.map((a, aIdx) =>
-                            aIdx === idx ? { ...a, status_text: feedback } : a
+                            aIdx === idx
+                              ? {
+                                  ...a,
+                                  status_text: feedback,
+                                  ...(execRes.videoUrl ? { video_url: execRes.videoUrl } : {}),
+                                }
+                              : a
                           ),
                         }
                       : m

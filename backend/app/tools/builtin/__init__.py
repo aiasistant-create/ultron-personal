@@ -16,6 +16,7 @@ from app.tools.builtin.desktop_control_tool import (
 )
 from app.tools.builtin.dictionary_tool import DefineWordTool
 from app.tools.builtin.knowledge_tool import SearchKnowledgeTool
+from app.tools.builtin.media_gen_tools import GenerateImageTool, GenerateVideoTool
 from app.tools.builtin.memory_tasks_tools import (
     AddUserTaskTool,
     CompleteUserTaskTool,
@@ -27,6 +28,7 @@ from app.tools.builtin.news_tool import GetNewsHeadlinesTool
 from app.tools.builtin.stocks_tool import GetStockQuoteTool
 from app.tools.builtin.weather_tool import GetWeatherTool
 from app.tools.builtin.web_launcher_tool import OpenWebUrlTool
+from app.tools.builtin.web_reader_tool import ReadWebpageTool
 from app.tools.builtin.youtube_tool import GetYouTubeChannelStatsTool
 from app.tools.registry import ToolRegistry
 
@@ -41,6 +43,9 @@ def build_default_tool_registry() -> ToolRegistry:
     registry.register(GetNewsHeadlinesTool())
     registry.register(SearchKnowledgeTool())
     registry.register(DefineWordTool())
+    registry.register(GenerateImageTool())
+    registry.register(GenerateVideoTool())
+    registry.register(ReadWebpageTool())
     registry.register(OpenWebUrlTool())
     registry.register(ControlDesktopMediaTool())
     registry.register(LaunchDesktopAppTool())

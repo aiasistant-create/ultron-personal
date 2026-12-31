@@ -18,6 +18,8 @@ import {
   CheckSquare,
   Bookmark,
   Cpu,
+  Image as ImageIcon,
+  Film,
 } from "lucide-react";
 import { ChatActionItem, MessageRecord, executeClientAction } from "@/lib/api";
 import { UltronCore, CoreState } from "@/components/UltronCore";
@@ -72,13 +74,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [actionStatus, setActionStatus] = useState<Record<string, string>>({});
+  const [generatedVideos, setGeneratedVideos] = useState<Record<string, string>>({});
 
   const handleRunAction = async (key: string, act: ChatActionItem) => {
     setActionStatus((prev) => ({
       ...prev,
-      [key]: act.type === "install_app" ? "Installing via WinGet..." : "Running...",
+      [key]:
+        act.type === "install_app"
+          ? "Installing via WinGet..."
+          : act.type === "generate_video"
+          ? "Rendering AI video (.mp4)..."
+          : "Running...",
     }));
     const res = await executeClientAction(act);
+    if (res.videoUrl) {
+      setGeneratedVideos((prev) => ({ ...prev, [key]: res.videoUrl! }));
+    }
     setActionStatus((prev) => ({
       ...prev,
       [key]: res.detail || (res.ok ? "Done" : "Desktop .exe required"),
@@ -245,9 +256,46 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </div>
 
               {!isUser && msg.actions && msg.actions.length > 0 && (
-                <div className="flex flex-col gap-1.5 mt-2.5 pt-2 border-t border-red-950/50">
+                <div className="flex flex-col gap-2 mt-2.5 pt-2 border-t border-red-950/50">
+                  {msg.actions.map((act, idx) => {
+                    if (act.type === "show_image" && act.url) {
+                      return (
+                        <div key={`${msg.id}-img-${idx}`} className="space-y-1.5">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={act.url}
+                            alt={act.prompt || act.label}
+                            className="rounded-xl max-h-72 w-auto border border-red-900/50 bg-black/50 object-contain"
+                          />
+                          <a
+                            href={act.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-500/40 bg-red-950/60 hover:bg-red-900/70 text-red-100 text-[11px] font-mono transition"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5 text-red-400" />
+                            <span>{act.label || "Open Full Image"}</span>
+                          </a>
+                        </div>
+                      );
+                    }
+                    const vidUrl = act.video_url || generatedVideos[`${msg.id}-${idx}`];
+                    if (act.type === "generate_video" && vidUrl) {
+                      return (
+                        <div key={`${msg.id}-vid-${idx}`} className="space-y-1.5">
+                          <video
+                            src={vidUrl}
+                            controls
+                            className="rounded-xl max-h-72 w-auto border border-red-900/50 bg-black"
+                          />
+                        </div>
+                      );
+                    }
+                    return null;
+                  })}
                   <div className="flex flex-wrap gap-2">
                     {msg.actions.map((act, idx) => {
+                      if (act.type === "show_image") return null;
                       const actionKey = `${msg.id}-${idx}`;
                       const isConfirm = Boolean(act.requires_confirmation);
                       return (
@@ -277,6 +325,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                             <CheckSquare className="w-3.5 h-3.5 text-red-400" />
                           ) : act.type === "system_action" ? (
                             <Cpu className="w-3.5 h-3.5 text-red-400" />
+                          ) : act.type === "generate_video" ? (
+                            <Film className="w-3.5 h-3.5 text-red-400" />
                           ) : (
                             <AppWindow className="w-3.5 h-3.5 text-red-400" />
                           )}

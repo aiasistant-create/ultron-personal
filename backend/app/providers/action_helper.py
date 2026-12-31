@@ -116,3 +116,52 @@ def collect_client_action(
                 requires_confirmation=sys_action == "lock_screen",
             )
         )
+    elif (
+        act_type == "show_image"
+        and isinstance(parsed_out.get("url"), str)
+        and parsed_out["url"].startswith("https://")
+    ):
+        actions.append(
+            ChatAction(
+                type="show_image",
+                label=str(parsed_out.get("label") or "Open Full Image"),
+                url=parsed_out["url"],
+                prompt=parsed_out.get("prompt") if isinstance(parsed_out.get("prompt"), str) else None,
+            )
+        )
+    elif act_type == "generate_video" and isinstance(parsed_out.get("prompt"), str):
+        actions.append(
+            ChatAction(
+                type="generate_video",
+                label=str(parsed_out.get("label") or "Generate AI Video"),
+                prompt=parsed_out["prompt"],
+                duration=int(parsed_out.get("duration") or 4),
+            )
+        )
+    elif act_type == "video_kit":
+        if (
+            isinstance(parsed_out.get("preview_image_url"), str)
+            and parsed_out["preview_image_url"].startswith("https://")
+        ):
+            actions.append(
+                ChatAction(
+                    type="show_image",
+                    label="Video Scene Preview",
+                    url=parsed_out["preview_image_url"],
+                    prompt=parsed_out.get("prompt")
+                    if isinstance(parsed_out.get("prompt"), str)
+                    else None,
+                )
+            )
+        if (
+            isinstance(parsed_out.get("space_url"), str)
+            and parsed_out["space_url"].startswith("https://")
+        ):
+            actions.append(
+                ChatAction(
+                    type="open_url",
+                    label="Open Free HuggingFace LTX-Video Space",
+                    url=parsed_out["space_url"],
+                    requires_confirmation=True,
+                )
+            )

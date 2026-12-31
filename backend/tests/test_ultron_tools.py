@@ -25,6 +25,9 @@ def test_builtin_registry_all_read_only():
         "get_news_headlines",
         "search_knowledge",
         "define_word",
+        "generate_image",
+        "generate_video",
+        "read_webpage",
         "open_web_url",
         "control_desktop_media",
         "launch_desktop_app",
@@ -66,7 +69,7 @@ def test_gemini_schema_sanitization():
     assert "minLength" not in cleaned["properties"]["symbol"]
 
     decls = _format_gemini_declarations(build_default_tool_registry())
-    assert len(decls) == 20
+    assert len(decls) == 23
     assert any(d["name"] == "get_stock_quote" and "parameters" in d for d in decls)
 
 
@@ -911,4 +914,114 @@ async def test_document_system_memory_and_task_action_tools(async_client):
     )
     assert comp_res.success is True
     assert json.loads(comp_res.output)["action"] == "complete_task"
+
+
+@pytest.mark.asyncio
+async def test_media_gen_and_webpage_reader_tools(async_client):
+    from app.core.config import get_settings
+
+    registry = build_default_tool_registry()
+    dispatcher = ToolDispatcher(registry)
+
+    # 1. Image generation tool emits keyless Pollinations URL
+    img = await dispatcher.dispatch(
+        ToolCall(
+            call_id="img1",
+            name="generate_image",
+            arguments={"prompt": "Dark red futuristic core", "aspect_ratio": "landscape"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert img.success is True
+    img_data = json.loads(img.output)
+    assert img_data["action"] == "show_image"
+    assert img_data["width"] == 1280
+    assert img_data["url"].startswith("https://image.pollinations.ai/prompt/")
+
+    # 2. Video tool returns video_kit without key, and generate_video with key
+    settings = get_settings()
+    orig_vkey = settings.POLLINATIONS_API_KEY
+    settings.POLLINATIONS_API_KEY = None
+    try:
+        vid_kit = await dispatcher.dispatch(
+            ToolCall(
+                call_id="vid1",
+                name="generate_video",
+                arguments={"prompt": "Mars rover sunset", "duration_seconds": 4},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+        assert vid_kit.success is True
+        vk_data = json.loads(vid_kit.output)
+        assert vk_data["action"] == "video_kit"
+        assert vk_data["space_url"].startswith("https://huggingface.co/spaces/")
+
+        # /api/media/video returns 503 cleanly when key unconfigured
+        no_key_res = await async_client.post(
+            "/api/media/video",
+            json={"prompt": "Mars rover", "duration": 4},
+        )
+        assert no_key_res.status_code == 503
+
+        settings.POLLINATIONS_API_KEY = "test-video-key"
+        vid_gen = await dispatcher.dispatch(
+            ToolCall(
+                call_id="vid2",
+                name="generate_video",
+                arguments={"prompt": "Mars rover sunset", "duration_seconds": 6},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+        assert vid_gen.success is True
+        vg_data = json.loads(vid_gen.output)
+        assert vg_data["action"] == "generate_video"
+        assert vg_data["duration"] == 6
+    finally:
+        settings.POLLINATIONS_API_KEY = orig_vkey
+
+    # 3. Webpage reader blocks localhost/private SSRF and parses public HTML cleanly
+    ssrf = await dispatcher.dispatch(
+        ToolCall(
+            call_id="web-ssrf",
+            name="read_webpage",
+            arguments={"url": "https://127.0.0.1/admin"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert ssrf.success is False
+    assert ssrf.error_code == "UNSAFE_URL"
+
+    html_res = MagicMock()
+    html_res.status_code = 200
+    html_res.is_redirect = False
+    html_res.headers = {}
+    html_res.text = "<html><head><title>Test Doc</title><script>alert(1)</script></head><body><h1>Hello Sir</h1><p>Article body text.</p></body></html>"
+
+    mock_web = AsyncMock()
+    mock_web.get.return_value = html_res
+    mock_web.__aenter__.return_value = mock_web
+    mock_web.__aexit__.return_value = False
+
+    with (
+        patch("app.tools.builtin.web_reader_tool._is_public_https_url", return_value=True),
+        patch("app.tools.builtin.web_reader_tool.httpx.AsyncClient", return_value=mock_web),
+    ):
+        page_out = await dispatcher.dispatch(
+            ToolCall(
+                call_id="web-ok",
+                name="read_webpage",
+                arguments={"url": "https://example.com/article"},
+                provider="gemini",
+            ),
+            tracker=TurnExecutionTracker(),
+        )
+    assert page_out.success is True
+    p_data = json.loads(page_out.output)
+    assert p_data["title"] == "Test Doc"
+    assert "Article body text." in p_data["content"]
+    assert "alert(1)" not in p_data["content"]
 

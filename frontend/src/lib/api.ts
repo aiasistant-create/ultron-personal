@@ -85,7 +85,9 @@ export interface ChatActionItem {
     | "add_task"
     | "complete_task"
     | "create_file"
-    | "system_action";
+    | "system_action"
+    | "show_image"
+    | "generate_video";
   label: string;
   url?: string;
   command?: string;
@@ -102,8 +104,11 @@ export interface ChatActionItem {
   open_after_create?: boolean;
   sys_action?: string;
   text?: string;
+  prompt?: string;
+  duration?: number;
   requires_confirmation?: boolean;
   status_text?: string;
+  video_url?: string;
 }
 
 export async function openSafeExternalUrl(url: string): Promise<void> {
@@ -136,13 +141,45 @@ function triggerBrowserDownload(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+export async function requestGeneratedVideo(
+  prompt: string,
+  duration: number = 4
+): Promise<string> {
+  const { baseUrl, headers } = getClientConfig();
+  const res = await fetch(`${baseUrl}/api/media/video`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ prompt, duration }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Video generation failed: HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
 export async function executeClientAction(
   action: ChatActionItem
-): Promise<{ ok: boolean; detail?: string }> {
+): Promise<{ ok: boolean; detail?: string; videoUrl?: string }> {
   if (typeof window === "undefined") return { ok: false };
   if (action.type === "open_url" && action.url) {
     await openSafeExternalUrl(action.url);
     return { ok: true, detail: `Opened ${action.label}` };
+  }
+  if (action.type === "show_image") {
+    return { ok: true, detail: "Image preview ready" };
+  }
+  if (action.type === "generate_video" && action.prompt) {
+    try {
+      const videoUrl = await requestGeneratedVideo(action.prompt, action.duration ?? 4);
+      return { ok: true, detail: "AI video generated", videoUrl };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : "Video generation failed.",
+      };
+    }
   }
 
   try {

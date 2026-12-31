@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     ELEVENLABS_MODEL_ID: str = "eleven_flash_v2_5"
     ELEVENLABS_TIMEOUT_SECONDS: float = 30.0
 
+    # Optional Third-Party Video Generation API Key (Pollinations)
+    POLLINATIONS_API_KEY: str | None = None
+
     # Google OAuth (YouTube + Calendar - Backend Only, Optional)
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
