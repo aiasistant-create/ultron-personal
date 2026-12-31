@@ -113,7 +113,8 @@ def collect_client_action(
                 label=str(parsed_out.get("label") or "System Action"),
                 sys_action=sys_action,
                 text=parsed_out.get("text") if isinstance(parsed_out.get("text"), str) else None,
-                requires_confirmation=sys_action == "lock_screen",
+                requires_confirmation=sys_action
+                in {"lock_screen", "sleep_pc", "restart_pc", "shutdown_pc", "close_window"},
             )
         )
     elif (

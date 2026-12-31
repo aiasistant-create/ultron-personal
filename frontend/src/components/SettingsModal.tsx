@@ -15,8 +15,10 @@ import {
   Trash2,
   ListTodo,
   Check,
+  UserCheck,
 } from "lucide-react";
-import { UltronSettings } from "@/lib/storage";
+import { SpeechLanguageMode, UltronSettings, VoiceSensitivity } from "@/lib/storage";
+import { enrollOwnerVoiceProfile } from "@/lib/voiceFilter";
 import {
   MemoryFact,
   TaskItem,
@@ -59,6 +61,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newMemVal, setNewMemVal] = useState("");
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [isEnrollingVoice, setIsEnrollingVoice] = useState(false);
+  const [voiceEnrollMsg, setVoiceEnrollMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -138,6 +142,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : "Failed to delete task.");
+    }
+  };
+
+  const handleEnrollVoice = async () => {
+    setIsEnrollingVoice(true);
+    setVoiceEnrollMsg("Speak clearly for 3s: 'Hey Ultron, verify my voice'...");
+    try {
+      const profile = await enrollOwnerVoiceProfile(3200);
+      setDraft((prev) => ({
+        ...prev,
+        ownerVoiceProfile: profile,
+        ownerVoiceOnly: true,
+      }));
+      setVoiceEnrollMsg(`Voice enrolled (~${profile.pitchHz} Hz). Owner Voice Lock enabled.`);
+    } catch (err) {
+      setVoiceEnrollMsg(err instanceof Error ? err.message : "Voice enrollment failed.");
+    } finally {
+      setIsEnrollingVoice(false);
     }
   };
 
@@ -221,6 +243,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-red-950/40">
+                <div>
+                  <span className="text-slate-100 block">Speech Language (English / Hindi / Marathi)</span>
+                  <span className="text-[10px] text-slate-500">
+                    Auto understands English, Hindi &amp; Marathi on Desktop; pick Marathi/Hindi explicitly in Browser.
+                  </span>
+                </div>
+                <select
+                  value={draft.speechLang}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      speechLang: e.target.value as SpeechLanguageMode,
+                    })
+                  }
+                  className="rounded-lg border border-red-900/60 bg-black/70 px-2.5 py-1.5 text-[11px] text-slate-100 focus:outline-none focus:border-red-500"
+                >
+                  <option value="auto">Auto (EN / HI / MR)</option>
+                  <option value="mr-IN">Marathi (मराठी)</option>
+                  <option value="hi-IN">Hindi (हिन्दी)</option>
+                  <option value="en-IN">English (India)</option>
+                </select>
+              </div>
+
               <label className="flex items-center justify-between cursor-pointer gap-3 pt-2 border-t border-red-950/40">
                 <div>
                   <span className="text-slate-100 block">
@@ -228,8 +274,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                   <span className="text-[10px] text-slate-500">
                     {speechSupported
-                      ? "Active while app is open (Chrome/Edge HTTPS or localhost)."
-                      : "Web Speech API not available in this browser."}
+                      ? "Say 'Hey Ultron' hands-free on Desktop or Browser (pauses while ULTRON speaks)."
+                      : "Microphone capture not available on this device."}
                   </span>
                 </div>
                 <input
@@ -262,6 +308,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-red-600 cursor-pointer"
                 />
               </label>
+
+              {/* Owner Voice Lock & Background Noise Gate */}
+              <div className="pt-2.5 border-t border-red-950/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-slate-100 block flex items-center gap-1.5">
+                      <UserCheck className="w-3.5 h-3.5 text-red-400" />
+                      Owner Voice Lock (Sirf Meri Aawaz)
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Filters background noise/TV and rejects voices outside your vocal range.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.ownerVoiceOnly}
+                    onChange={(e) =>
+                      setDraft({ ...draft, ownerVoiceOnly: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-red-600 cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isEnrollingVoice}
+                      onClick={() => void handleEnrollVoice()}
+                      className="px-2.5 py-1.5 rounded-lg bg-red-900/60 hover:bg-red-700/70 border border-red-500/40 text-red-100 text-[11px] disabled:opacity-50 transition"
+                    >
+                      {isEnrollingVoice
+                        ? "Recording 3s..."
+                        : draft.ownerVoiceProfile
+                        ? `Re-Enroll Voice (${draft.ownerVoiceProfile.pitchHz} Hz)`
+                        : "Enroll My Voice (3s)"}
+                    </button>
+                    {draft.ownerVoiceProfile && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraft({ ...draft, ownerVoiceProfile: null, ownerVoiceOnly: false });
+                          setVoiceEnrollMsg("Voice profile cleared.");
+                        }}
+                        className="px-2 py-1.5 rounded-lg border border-red-950 text-slate-400 hover:text-red-300 text-[10px]"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={draft.voiceSensitivity}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        voiceSensitivity: e.target.value as VoiceSensitivity,
+                      })
+                    }
+                    className="rounded-lg border border-red-900/60 bg-black/70 px-2.5 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-red-500"
+                    title="Background Noise Suppression Level"
+                  >
+                    <option value="normal">Noise Gate: Normal</option>
+                    <option value="strict">Noise Gate: Strict (Close-Mic)</option>
+                  </select>
+                </div>
+
+                {voiceEnrollMsg && (
+                  <div className="text-[10px] text-amber-300 bg-amber-950/25 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                    {voiceEnrollMsg}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 

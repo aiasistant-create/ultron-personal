@@ -16,6 +16,11 @@ mod win_controls {
     const GMEM_MOVEABLE: u32 = 0x0002;
     const CF_UNICODETEXT: u32 = 13;
 
+    const VK_MENU: u8 = 0x12;
+    const VK_TAB: u8 = 0x09;
+    const VK_D: u8 = 0x44;
+    const VK_F4: u8 = 0x73;
+    const VK_LWIN: u8 = 0x5B;
     const VK_VOLUME_MUTE: u8 = 0xAD;
     const VK_VOLUME_DOWN: u8 = 0xAE;
     const VK_VOLUME_UP: u8 = 0xAF;
@@ -108,6 +113,15 @@ mod win_controls {
                 keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0);
                 keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
             }
+        }
+    }
+
+    fn tap_combo(modifier_vk: u8, key_vk: u8) {
+        unsafe {
+            keybd_event(modifier_vk, 0, 0, 0);
+            keybd_event(key_vk, 0, 0, 0);
+            keybd_event(key_vk, 0, KEYEVENTF_KEYUP, 0);
+            keybd_event(modifier_vk, 0, KEYEVENTF_KEYUP, 0);
         }
     }
 
@@ -305,6 +319,9 @@ mod win_controls {
             "camera" => Some(("microsoft.windows.camera:", "Camera")),
             "clock" => Some(("ms-clock:", "Clock")),
             "photos" => Some(("ms-photos:", "Photos")),
+            "task manager" | "taskmgr" => Some(("taskmgr.exe", "Task Manager")),
+            "control panel" => Some(("control.exe", "Control Panel")),
+            "device manager" => Some(("devmgmt.msc", "Device Manager")),
             _ => None,
         };
         if let Some((cmd, label)) = direct_target {
@@ -346,6 +363,11 @@ mod win_controls {
             "python" => Some(("Python.Python.3.12", "Python 3.12")),
             "spotify" => Some(("Spotify.Spotify", "Spotify")),
             "brave" => Some(("Brave.Brave", "Brave Browser")),
+            "whatsapp" => Some(("9NKSQGP7F2NH", "WhatsApp")),
+            "notion" => Some(("Notion.Notion", "Notion")),
+            "postman" => Some(("Postman.Postman", "Postman")),
+            "winrar" => Some(("RARLab.WinRAR", "WinRAR")),
+            "firefox" => Some(("Mozilla.Firefox", "Mozilla Firefox")),
             _ => None,
         }
     }
@@ -547,15 +569,87 @@ mod win_controls {
         }
     }
 
+    fn get_system_diagnostics() -> Result<String, String> {
+        let base = get_battery_and_ram_summary()?;
+        let script = "$d=Get-PSDrive -Name C -ErrorAction SilentlyContinue; $free=[math]::Round($d.Free/1GB,1); $tot=[math]::Round(($d.Used+$d.Free)/1GB,1); $ssid=(netsh wlan show interfaces | Select-String '^\\s*SSID\\s*:\\s*(.+)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } | Select-Object -First 1); \"Disk C: $free / $tot GB free | Wi-Fi: $(if($ssid){$ssid}else{'Ethernet / Disconnected'})\"";
+        let extra = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(match extra {
+            Some(info) => format!("{base} • {info}"),
+            None => base,
+        })
+    }
+
+    fn open_user_folder(sub: Option<&str>) -> Result<String, String> {
+        let home = std::env::var_os("USERPROFILE").ok_or("USERPROFILE not found")?;
+        let mut target = PathBuf::from(home);
+        if let Some(rel) = sub {
+            for part in rel.split('/') {
+                target = target.join(part);
+            }
+        }
+        fs::create_dir_all(&target).map_err(|e| format!("Failed opening folder: {e}"))?;
+        let s = target.to_string_lossy().to_string();
+        shell_open(&s)?;
+        Ok(format!("Opened {s}"))
+    }
+
     pub fn system_action(action: &str, text: Option<&str>) -> Result<String, String> {
         match action {
             "battery_status" => get_battery_and_ram_summary(),
+            "system_diagnostics" => get_system_diagnostics(),
             "brightness_up" => adjust_brightness(15),
             "brightness_down" => adjust_brightness(-15),
             "screenshot" => {
                 shell_open("ms-screenclip:")?;
                 Ok("Opened Windows Snipping Tool.".to_string())
             }
+            "minimize_all" => {
+                tap_combo(VK_LWIN, VK_D);
+                Ok("Minimized all windows (Show Desktop).".to_string())
+            }
+            "switch_window" => {
+                tap_combo(VK_MENU, VK_TAB);
+                Ok("Switched active window.".to_string())
+            }
+            "task_view" => {
+                tap_combo(VK_LWIN, VK_TAB);
+                Ok("Opened Windows Task View.".to_string())
+            }
+            "close_window" => {
+                tap_combo(VK_MENU, VK_F4);
+                Ok("Sent close window command (Alt+F4).".to_string())
+            }
+            "task_manager" => {
+                shell_open("taskmgr.exe")?;
+                Ok("Opened Windows Task Manager.".to_string())
+            }
+            "open_wifi_settings" => {
+                shell_open("ms-settings:network-wifi")?;
+                Ok("Opened Wi-Fi Settings.".to_string())
+            }
+            "open_bluetooth_settings" => {
+                shell_open("ms-settings:bluetooth")?;
+                Ok("Opened Bluetooth Settings.".to_string())
+            }
+            "open_sound_settings" => {
+                shell_open("ms-settings:sound")?;
+                Ok("Opened Sound Settings.".to_string())
+            }
+            "open_display_settings" => {
+                shell_open("ms-settings:display")?;
+                Ok("Opened Display Settings.".to_string())
+            }
+            "open_downloads" => open_user_folder(Some("Downloads")),
+            "open_documents" => open_user_folder(Some("Documents")),
+            "open_desktop_folder" => open_user_folder(Some("Desktop")),
+            "open_ultron_folder" => open_user_folder(Some("Documents/ULTRON")),
             "copy_text" => copy_to_windows_clipboard(text.unwrap_or("")),
             "lock_screen" => {
                 let res = unsafe { LockWorkStation() };
@@ -564,6 +658,30 @@ mod win_controls {
                 } else {
                     Err("Failed to lock screen.".to_string())
                 }
+            }
+            "sleep_pc" => {
+                Command::new("rundll32.exe")
+                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed initiating PC sleep: {e}"))?;
+                Ok("Putting PC to sleep.".to_string())
+            }
+            "restart_pc" => {
+                Command::new("shutdown.exe")
+                    .args(["/r", "/t", "5"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed scheduling restart: {e}"))?;
+                Ok("PC restart initiated (5s).".to_string())
+            }
+            "shutdown_pc" => {
+                Command::new("shutdown.exe")
+                    .args(["/s", "/t", "10"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed scheduling shutdown: {e}"))?;
+                Ok("PC shutdown initiated (10s).".to_string())
             }
             _ => Err(format!("Unsupported system action: {action}")),
         }

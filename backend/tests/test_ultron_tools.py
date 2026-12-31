@@ -695,7 +695,7 @@ async def test_desktop_media_and_launch_app_allowlist():
         ToolCall(
             call_id="inst-store",
             name="request_app_install",
-            arguments={"app_name": "Notion"},
+            arguments={"app_name": "Blender Studio"},
             provider="gemini",
         ),
         tracker=TurnExecutionTracker(),
@@ -1169,8 +1169,48 @@ async def test_email_calendar_qr_and_timezone_tools(async_client):
     assert "onload" not in cleaned
     assert 'width="800"' in cleaned
 
-    # Personality prompt grounds Gemini with current date/time
+    # Personality prompt grounds Gemini with current date/time and Hindi/Marathi fluency
     sys_prompt = get_ambrose_system_prompt()
     assert "Current time:" in sys_prompt
     assert "IST" in sys_prompt
+    assert "Marathi" in sys_prompt
+    assert "Hindi" in sys_prompt
+
+    # Advanced Desktop System Actions & safety confirmation boundaries
+    diag = await dispatcher.dispatch(
+        ToolCall(
+            call_id="sys-diag",
+            name="desktop_system_action",
+            arguments={"action": "system_diagnostics"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert diag.success is True
+    diag_data = json.loads(diag.output)
+    assert diag_data["requires_confirmation"] is False
+
+    min_all = await dispatcher.dispatch(
+        ToolCall(
+            call_id="sys-min",
+            name="desktop_system_action",
+            arguments={"action": "minimize_all"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert min_all.success is True
+    assert json.loads(min_all.output)["requires_confirmation"] is False
+
+    sleep_req = await dispatcher.dispatch(
+        ToolCall(
+            call_id="sys-sleep",
+            name="desktop_system_action",
+            arguments={"action": "sleep_pc"},
+            provider="gemini",
+        ),
+        tracker=TurnExecutionTracker(),
+    )
+    assert sleep_req.success is True
+    assert json.loads(sleep_req.output)["requires_confirmation"] is True
 

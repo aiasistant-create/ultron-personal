@@ -24,11 +24,36 @@ MEDIA_LABELS = {
 
 SYSTEM_ACTION_LABELS = {
     "battery_status": "Check Battery & RAM",
+    "system_diagnostics": "Full PC Diagnostics (Battery/RAM/Disk/Wi-Fi)",
     "brightness_up": "Brightness Up",
     "brightness_down": "Brightness Down",
     "screenshot": "Take Screenshot",
+    "minimize_all": "Show Desktop (Minimize All)",
+    "switch_window": "Switch Active Window",
+    "task_view": "Open Task View",
+    "close_window": "Confirm Close Active Window",
+    "task_manager": "Open Task Manager",
+    "open_wifi_settings": "Open Wi-Fi Settings",
+    "open_bluetooth_settings": "Open Bluetooth Settings",
+    "open_sound_settings": "Open Sound Settings",
+    "open_display_settings": "Open Display Settings",
+    "open_downloads": "Open Downloads Folder",
+    "open_documents": "Open Documents Folder",
+    "open_desktop_folder": "Open Desktop Folder",
+    "open_ultron_folder": "Open ULTRON Files Folder",
     "copy_text": "Copy to Clipboard",
     "lock_screen": "Confirm Lock PC Screen",
+    "sleep_pc": "Confirm Put PC to Sleep",
+    "restart_pc": "Confirm Restart PC",
+    "shutdown_pc": "Confirm Shutdown PC",
+}
+
+CONFIRM_REQUIRED_SYSTEM_ACTIONS = {
+    "lock_screen",
+    "sleep_pc",
+    "restart_pc",
+    "shutdown_pc",
+    "close_window",
 }
 
 VERIFIED_WINGET_PACKAGES = {
@@ -51,6 +76,11 @@ VERIFIED_WINGET_PACKAGES = {
     "python": ("python", "Python 3.12"),
     "spotify": ("spotify", "Spotify"),
     "brave": ("brave", "Brave Browser"),
+    "whatsapp": ("whatsapp", "WhatsApp"),
+    "notion": ("notion", "Notion"),
+    "postman": ("postman", "Postman"),
+    "winrar": ("winrar", "WinRAR"),
+    "firefox": ("firefox", "Mozilla Firefox"),
 }
 
 
@@ -142,11 +172,28 @@ class SystemActionArgs(BaseModel):
 
     action: Literal[
         "battery_status",
+        "system_diagnostics",
         "brightness_up",
         "brightness_down",
         "screenshot",
+        "minimize_all",
+        "switch_window",
+        "task_view",
+        "close_window",
+        "task_manager",
+        "open_wifi_settings",
+        "open_bluetooth_settings",
+        "open_sound_settings",
+        "open_display_settings",
+        "open_downloads",
+        "open_documents",
+        "open_desktop_folder",
+        "open_ultron_folder",
         "copy_text",
         "lock_screen",
+        "sleep_pc",
+        "restart_pc",
+        "shutdown_pc",
     ] = Field(..., description="Allowlisted Windows system action.")
     text: str = Field(
         default="",
@@ -323,9 +370,13 @@ class DesktopSystemActionTool(BaseTool):
 
     name = "desktop_system_action"
     description = (
-        "Perform safe Windows system actions in ULTRON Desktop: check battery/RAM ('battery_status'), "
-        "adjust screen brightness ('brightness_up'/'brightness_down'), take a screenshot ('screenshot'), "
-        "copy text to clipboard ('copy_text'), or lock screen with confirmation ('lock_screen')."
+        "Perform Windows system actions in ULTRON Desktop: diagnostics/battery/RAM/disk/Wi-Fi "
+        "('system_diagnostics', 'battery_status'), brightness ('brightness_up'/'brightness_down'), "
+        "window control ('minimize_all', 'switch_window', 'task_view', 'task_manager'), "
+        "settings/folders ('open_wifi_settings', 'open_bluetooth_settings', 'open_sound_settings', "
+        "'open_display_settings', 'open_downloads', 'open_documents', 'open_desktop_folder', "
+        "'open_ultron_folder'), 'screenshot', 'copy_text', and confirmation-gated "
+        "('close_window', 'lock_screen', 'sleep_pc', 'restart_pc', 'shutdown_pc')."
     )
     risk_level = RiskLevel.READ_ONLY
     args_schema = SystemActionArgs
@@ -346,7 +397,7 @@ class DesktopSystemActionTool(BaseTool):
             "action": "system_action",
             "sys_action": args.action,
             "text": args.text if args.action == "copy_text" else None,
-            "requires_confirmation": args.action == "lock_screen",
+            "requires_confirmation": args.action in CONFIRM_REQUIRED_SYSTEM_ACTIONS,
             "label": SYSTEM_ACTION_LABELS[args.action],
         }
         return ToolResult(

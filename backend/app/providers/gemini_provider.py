@@ -413,9 +413,13 @@ class GeminiProvider(LLMProvider):
                     "parts": [
                         {
                             "text": (
-                                "Transcribe the exact spoken words from this audio clip "
-                                "(supports English, Hindi, or Hinglish). Return ONLY the transcript text. "
-                                "If the audio contains only silence or noise with no speech, reply with EXACTLY: [SILENCE]"
+                                "Transcribe ONLY the clear primary foreground speaker speaking directly into "
+                                "the microphone. The speaker may use Marathi (मराठी), Hindi (हिन्दी / Hinglish), "
+                                "or English (including mixed Marathi-English or Hindi-English). Accurately "
+                                "preserve Marathi words (e.g. आहे, नाही, करा, उद्या, उघडा, काय, कसे) and "
+                                "Hindi words instead of guessing wrong English words. Ignore distant background "
+                                "chatter, TV/media audio, or ambient noise. Return ONLY the clean transcript. "
+                                "If only silence, noise, or faint background speech is present, reply: [SILENCE]"
                             )
                         },
                         {"inlineData": {"mimeType": mime_type, "data": b64_audio}},

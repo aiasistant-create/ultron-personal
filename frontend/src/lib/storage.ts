@@ -5,6 +5,15 @@
  */
 
 export type VoiceEngine = "system" | "elevenlabs";
+export type VoiceSensitivity = "normal" | "strict";
+export type SpeechLanguageMode = "auto" | "en-IN" | "hi-IN" | "mr-IN";
+
+export interface OwnerVoiceProfile {
+  pitchHz: number;
+  centroidHz: number;
+  meanRms: number;
+  enrolledAt: string;
+}
 
 export interface UltronSettings {
   displayName: string;
@@ -13,8 +22,12 @@ export interface UltronSettings {
   memoryEnabled: boolean;
   voiceReplyEnabled: boolean;
   voiceEngine: VoiceEngine;
+  speechLang: SpeechLanguageMode;
   wakeWordEnabled: boolean;
   autoSendVoice: boolean;
+  ownerVoiceOnly: boolean;
+  voiceSensitivity: VoiceSensitivity;
+  ownerVoiceProfile: OwnerVoiceProfile | null;
   backendUrl: string;
   accessKey: string;
 }
@@ -26,8 +39,12 @@ export const DEFAULT_ULTRON_SETTINGS: UltronSettings = {
   memoryEnabled: true,
   voiceReplyEnabled: true,
   voiceEngine: "system",
+  speechLang: "auto",
   wakeWordEnabled: false,
   autoSendVoice: true,
+  ownerVoiceOnly: false,
+  voiceSensitivity: "normal",
+  ownerVoiceProfile: null,
   backendUrl: "",
   accessKey: "",
 };

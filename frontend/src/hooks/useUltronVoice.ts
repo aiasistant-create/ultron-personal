@@ -2,9 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { requestSttTranscript, requestTtsAudio } from "@/lib/api";
-import { VoiceEngine } from "@/lib/storage";
+import {
+  OwnerVoiceProfile,
+  SpeechLanguageMode,
+  VoiceEngine,
+  VoiceSensitivity,
+} from "@/lib/storage";
+import {
+  VoiceAnalysisPipeline,
+  createVoiceAnalysisPipeline,
+  evaluateOwnerVoiceMatch,
+  getFilteredMicStream,
+} from "@/lib/voiceFilter";
 
-/** Minimal typed declarations for browser Web Speech API (avoids `any`). */
 interface SpeechRecognitionResultItem {
   transcript: string;
   confidence: number;
@@ -57,8 +67,6 @@ function isTauriDesktopRuntime(): boolean {
 function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   if (typeof window === "undefined") return null;
   if (isTauriDesktopRuntime()) {
-    // WebView2 exposes SpeechRecognition but fails with 'network' offline/cloud errors;
-    // prefer MediaRecorder + /api/voice/stt on desktop!
     return null;
   }
   const win = window as unknown as {
@@ -76,7 +84,6 @@ function hasMediaRecorderSupport(): boolean {
   );
 }
 
-/** Short subtle futuristic cue when wake phrase or recording triggers. */
 function playActivationChime(): void {
   if (typeof window === "undefined") return;
   try {
@@ -104,13 +111,48 @@ function playActivationChime(): void {
   }
 }
 
+function pickRecorderMime(): string {
+  if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+    return "audio/webm;codecs=opus";
+  }
+  if (MediaRecorder.isTypeSupported("audio/webm")) {
+    return "audio/webm";
+  }
+  return "";
+}
+
 const WAKE_REGEX = /\b(?:hey|hi|ok|okay)?\s*ultron\b[\s,.!?-]*(.*)/i;
+
+function detectReplySpeechLang(
+  text: string,
+  preferred: SpeechLanguageMode
+): "en-IN" | "hi-IN" | "mr-IN" {
+  const isMarathi =
+    /(?:आहे|नाही|माझं|माझा|तुम्ही|तुमचं|उघडा|कसं|आहेस|करा|काय|बघ|उद्या|होय|\baahe\b|\btumhi\b|\bmajha\b|\bkasa\b|\bahes\b|\budya\b)/i.test(
+      text
+    );
+  if (isMarathi) return "mr-IN";
+
+  const hasDevanagari = /[\u0900-\u097F]/.test(text);
+  const isHindiRoman =
+    /\b(?:hain|hai|kaise|karo|banao|chahiye|nahi|kya|subah|aap|theek|shukriya|dhanyawad)\b/i.test(
+      text
+    );
+  if (hasDevanagari || isHindiRoman) return "hi-IN";
+
+  if (preferred !== "auto") return preferred;
+  return "en-IN";
+}
 
 interface UseUltronVoiceOptions {
   wakeWordEnabled: boolean;
   voiceReplyEnabled: boolean;
   voiceEngine?: VoiceEngine;
+  speechLang?: SpeechLanguageMode;
   autoSendVoice: boolean;
+  ownerVoiceOnly?: boolean;
+  voiceSensitivity?: VoiceSensitivity;
+  ownerVoiceProfile?: OwnerVoiceProfile | null;
   isBusy: boolean;
   onFinalTranscript: (text: string, shouldAutoSend: boolean) => void;
 }
@@ -118,14 +160,19 @@ interface UseUltronVoiceOptions {
 const noopSubscribe = () => () => {};
 const getVoiceSupportedSnapshot = () =>
   Boolean(getSpeechRecognitionCtor()) || hasMediaRecorderSupport();
-const getWakeWordSupportedSnapshot = () => Boolean(getSpeechRecognitionCtor());
+const getWakeWordSupportedSnapshot = () =>
+  Boolean(getSpeechRecognitionCtor()) || hasMediaRecorderSupport();
 const getServerSnapshot = () => false;
 
 export function useUltronVoice({
   wakeWordEnabled,
   voiceReplyEnabled,
   voiceEngine = "system",
+  speechLang = "auto",
   autoSendVoice,
+  ownerVoiceOnly = false,
+  voiceSensitivity = "normal",
+  ownerVoiceProfile = null,
   isBusy,
   onFinalTranscript,
 }: UseUltronVoiceOptions) {
@@ -149,16 +196,27 @@ export function useUltronVoice({
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const startRecognitionRef = useRef<((isWakeMode: boolean) => void) | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const pipelineRef = useRef<VoiceAnalysisPipeline | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
   const recordStopTimerRef = useRef<number | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const desktopWakeCleanupRef = useRef<(() => void) | null>(null);
+  const browserWakeMonitorRef = useRef<VoiceAnalysisPipeline | null>(null);
 
   const manualActiveRef = useRef(false);
   const wakeActiveRef = useRef(false);
+  const speakingRef = useRef(false);
+  const ttsCooldownUntilRef = useRef(0);
+
   const onFinalRef = useRef(onFinalTranscript);
   const autoSendRef = useRef(autoSendVoice);
   const wakeEnabledRef = useRef(wakeWordEnabled);
+  const ownerOnlyRef = useRef(ownerVoiceOnly);
+  const sensitivityRef = useRef(voiceSensitivity);
+  const profileRef = useRef(ownerVoiceProfile);
+  const speechLangRef = useRef(speechLang);
   const busyRef = useRef(isBusy);
 
   useEffect(() => {
@@ -174,6 +232,22 @@ export function useUltronVoice({
   }, [wakeWordEnabled]);
 
   useEffect(() => {
+    ownerOnlyRef.current = ownerVoiceOnly;
+  }, [ownerVoiceOnly]);
+
+  useEffect(() => {
+    sensitivityRef.current = voiceSensitivity;
+  }, [voiceSensitivity]);
+
+  useEffect(() => {
+    profileRef.current = ownerVoiceProfile;
+  }, [ownerVoiceProfile]);
+
+  useEffect(() => {
+    speechLangRef.current = speechLang;
+  }, [speechLang]);
+
+  useEffect(() => {
     busyRef.current = isBusy;
   }, [isBusy]);
 
@@ -186,6 +260,8 @@ export function useUltronVoice({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    speakingRef.current = false;
+    ttsCooldownUntilRef.current = performance.now() + 400;
     setIsSpeaking(false);
     setTtsMode("idle");
   }, []);
@@ -194,6 +270,10 @@ export function useUltronVoice({
     if (recordStopTimerRef.current !== null) {
       window.clearTimeout(recordStopTimerRef.current);
       recordStopTimerRef.current = null;
+    }
+    if (silenceTimerRef.current !== null) {
+      window.clearInterval(silenceTimerRef.current);
+      silenceTimerRef.current = null;
     }
     const mr = mediaRecorderRef.current;
     if (mr && mr.state !== "inactive") {
@@ -212,17 +292,14 @@ export function useUltronVoice({
     }
     setVoiceError(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
+      const rawStream = await getFilteredMicStream();
+      const pipeline = createVoiceAnalysisPipeline(rawStream, sensitivityRef.current);
+      pipelineRef.current = pipeline;
 
-      const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : "";
-      const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
+      const mime = pickRecorderMime();
+      const recorder = mime
+        ? new MediaRecorder(pipeline.filteredStream, { mimeType: mime })
+        : new MediaRecorder(pipeline.filteredStream);
 
       audioChunksRef.current = [];
       recorder.ondataavailable = (ev: BlobEvent) => {
@@ -233,10 +310,13 @@ export function useUltronVoice({
 
       recorder.onstop = () => {
         const chunks = audioChunksRef.current;
+        const summary = pipeline.getSummary();
         audioChunksRef.current = [];
         mediaRecorderRef.current = null;
-        stream.getTracks().forEach((track) => track.stop());
-        mediaStreamRef.current = null;
+        pipeline.cleanup();
+        if (pipelineRef.current === pipeline) {
+          pipelineRef.current = null;
+        }
         setIsListening(false);
         manualActiveRef.current = false;
 
@@ -250,6 +330,18 @@ export function useUltronVoice({
           return;
         }
 
+        const verdict = evaluateOwnerVoiceMatch(
+          summary,
+          profileRef.current,
+          ownerOnlyRef.current,
+          sensitivityRef.current
+        );
+        if (!verdict.accepted) {
+          setInterimTranscript("");
+          setVoiceError(verdict.reason || "Background audio ignored.");
+          return;
+        }
+
         setInterimTranscript("Transcribing speech...");
         void requestSttTranscript(blob)
           .then((transcript) => {
@@ -257,7 +349,7 @@ export function useUltronVoice({
             if (transcript) {
               onFinalRef.current(transcript, autoSendRef.current);
             } else {
-              setVoiceError("No clear speech detected. Tap core and speak clearly.");
+              setVoiceError("Background noise ignored or no clear speech detected.");
             }
           })
           .catch((err: unknown) => {
@@ -270,11 +362,17 @@ export function useUltronVoice({
       mediaRecorderRef.current = recorder;
       manualActiveRef.current = true;
       setIsListening(true);
-      setInterimTranscript("Recording... tap core/mic again to send");
+      setInterimTranscript("Listening... speak now");
       playActivationChime();
-      recorder.start();
+      recorder.start(250);
 
-      // Safety auto-stop at 15 seconds so mic never stays stuck open
+      // Auto-stop shortly after user finishes speaking (only after foreground voice began)
+      silenceTimerRef.current = window.setInterval(() => {
+        if (pipeline.hasSpoken() && pipeline.isSilentFor(1350)) {
+          stopMediaRecorder();
+        }
+      }, 220);
+
       recordStopTimerRef.current = window.setTimeout(() => {
         stopMediaRecorder();
       }, 15000);
@@ -294,13 +392,13 @@ export function useUltronVoice({
       const cleaned = text.replace(/```[\s\S]*?```/g, "code block").replace(/[*_`#]+/g, "").trim();
       if (!cleaned) return;
 
-      // 1. Optional Backend ElevenLabs TTS proxy (only when explicitly selected)
       if (voiceEngine === "elevenlabs") {
         const blob = await requestTtsAudio(cleaned);
         if (blob) {
           const url = URL.createObjectURL(blob);
           const audio = new Audio(url);
           audioRef.current = audio;
+          speakingRef.current = true;
           setIsSpeaking(true);
           setTtsMode("elevenlabs");
           const finish = () => {
@@ -308,6 +406,8 @@ export function useUltronVoice({
             if (audioRef.current === audio) {
               audioRef.current = null;
             }
+            speakingRef.current = false;
+            ttsCooldownUntilRef.current = performance.now() + 450;
             setIsSpeaking(false);
           };
           audio.onended = finish;
@@ -321,25 +421,48 @@ export function useUltronVoice({
         }
       }
 
-      // 2. Original ULTRON System Default voice (browser/OS speechSynthesis)
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        const targetLang = detectReplySpeechLang(cleaned, speechLangRef.current);
         const utterance = new SpeechSynthesisUtterance(cleaned.slice(0, 600));
-        utterance.rate = 0.96;
-        utterance.pitch = 0.78;
+        utterance.lang = targetLang;
         utterance.volume = 1.0;
 
         const voices = window.speechSynthesis.getVoices();
-        const preferred = voices.find((v) =>
-          /daniel|george|mark|david|ravi|english.*uk|english.*in/i.test(v.name)
-        );
+        let preferred: SpeechSynthesisVoice | undefined;
+        if (targetLang === "mr-IN") {
+          preferred =
+            voices.find((v) => /marathi|mr[-_]in|aarohi|manohar/i.test(`${v.name} ${v.lang}`)) ||
+            voices.find((v) => /hindi|hi[-_]in|hemant|kalpana|swara|madhur/i.test(`${v.name} ${v.lang}`)) ||
+            voices.find((v) => /en[-_]in|ravi|heera|neerja|prabhat|india/i.test(`${v.name} ${v.lang}`));
+          utterance.rate = 0.98;
+          utterance.pitch = 0.96;
+        } else if (targetLang === "hi-IN") {
+          preferred =
+            voices.find((v) => /hindi|hi[-_]in|hemant|kalpana|swara|madhur/i.test(`${v.name} ${v.lang}`)) ||
+            voices.find((v) => /en[-_]in|ravi|heera|neerja|prabhat|india/i.test(`${v.name} ${v.lang}`));
+          utterance.rate = 0.98;
+          utterance.pitch = 0.95;
+        } else {
+          preferred = voices.find((v) =>
+            /daniel|george|mark|david|ravi|english.*uk|english.*in/i.test(v.name)
+          );
+          utterance.rate = 0.96;
+          utterance.pitch = 0.80;
+        }
         if (preferred) {
           utterance.voice = preferred;
         }
 
+        speakingRef.current = true;
         setIsSpeaking(true);
         setTtsMode("browser");
-        utterance.onend = () => setIsSpeaking(false);
-        utterance.onerror = () => setIsSpeaking(false);
+        const finishTts = () => {
+          speakingRef.current = false;
+          ttsCooldownUntilRef.current = performance.now() + 450;
+          setIsSpeaking(false);
+        };
+        utterance.onend = finishTts;
+        utterance.onerror = finishTts;
         window.speechSynthesis.speak(utterance);
       }
     },
@@ -369,9 +492,13 @@ export function useUltronVoice({
       const rec = new Ctor();
       rec.continuous = isWakeMode;
       rec.interimResults = true;
-      rec.lang = "en-IN";
+      rec.lang = speechLangRef.current === "auto" ? "hi-IN" : speechLangRef.current;
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
+        if (speakingRef.current || performance.now() < ttsCooldownUntilRef.current) {
+          return;
+        }
+
         let interim = "";
         let finalChunk = "";
 
@@ -388,6 +515,23 @@ export function useUltronVoice({
         if (manualActiveRef.current) {
           setInterimTranscript(interim || finalChunk);
           if (finalChunk.trim()) {
+            const monitor = browserWakeMonitorRef.current;
+            if (monitor) {
+              const verdict = evaluateOwnerVoiceMatch(
+                monitor.getSummary(),
+                profileRef.current,
+                ownerOnlyRef.current,
+                sensitivityRef.current
+              );
+              monitor.resetStats();
+              if (!verdict.accepted) {
+                manualActiveRef.current = false;
+                setIsListening(false);
+                setInterimTranscript("");
+                setVoiceError(verdict.reason || "Background voice ignored.");
+                return;
+              }
+            }
             manualActiveRef.current = false;
             setIsListening(false);
             setInterimTranscript("");
@@ -404,6 +548,20 @@ export function useUltronVoice({
         if (isWakeMode && finalChunk.trim() && !busyRef.current) {
           const match = finalChunk.match(WAKE_REGEX);
           if (match) {
+            const monitor = browserWakeMonitorRef.current;
+            if (monitor) {
+              const verdict = evaluateOwnerVoiceMatch(
+                monitor.getSummary(),
+                profileRef.current,
+                ownerOnlyRef.current,
+                sensitivityRef.current
+              );
+              monitor.resetStats();
+              if (!verdict.accepted) {
+                setVoiceError(verdict.reason || "Background voice ignored.");
+                return;
+              }
+            }
             playActivationChime();
             const command = (match[1] || "").trim();
             if (command) {
@@ -414,6 +572,8 @@ export function useUltronVoice({
               setIsListening(true);
               setInterimTranscript("Listening for your command...");
             }
+          } else if (browserWakeMonitorRef.current) {
+            browserWakeMonitorRef.current.resetStats();
           }
         }
       };
@@ -422,7 +582,6 @@ export function useUltronVoice({
         if (event.error === "no-speech" || event.error === "aborted") {
           return;
         }
-        // Seamless fallback to MediaRecorder + backend STT if Web Speech hits 'network'
         if (event.error === "network" && !isWakeMode && hasMediaRecorderSupport()) {
           manualActiveRef.current = false;
           setIsListening(false);
@@ -506,9 +665,14 @@ export function useUltronVoice({
     startRecognition(false);
   }, [isListening, startMediaRecording, startRecognition, stopListening, stopSpeaking]);
 
+  // Wake Listener (supports BOTH Browser Web Speech + Desktop VAD Wake Loop)
   useEffect(() => {
     if (!wakeWordEnabled || !wakeSupported) {
       wakeActiveRef.current = false;
+      desktopWakeCleanupRef.current?.();
+      desktopWakeCleanupRef.current = null;
+      browserWakeMonitorRef.current?.cleanup();
+      browserWakeMonitorRef.current = null;
       if (!manualActiveRef.current && recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -521,30 +685,184 @@ export function useUltronVoice({
     }
 
     wakeActiveRef.current = true;
-    if (!manualActiveRef.current) {
-      startRecognition(true);
+    const Ctor = getSpeechRecognitionCtor();
+
+    if (Ctor) {
+      // Browser SpeechRecognition + optional Web Audio voice gate monitor
+      if (hasMediaRecorderSupport()) {
+        void getFilteredMicStream()
+          .then((stream) => {
+            if (!wakeActiveRef.current) {
+              stream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            browserWakeMonitorRef.current?.cleanup();
+            browserWakeMonitorRef.current = createVoiceAnalysisPipeline(
+              stream,
+              sensitivityRef.current
+            );
+          })
+          .catch(() => {
+            // Optional monitor; keep speech recognition running cleanly
+          });
+      }
+      if (!manualActiveRef.current) {
+        startRecognition(true);
+      }
+      return () => {
+        wakeActiveRef.current = false;
+        browserWakeMonitorRef.current?.cleanup();
+        browserWakeMonitorRef.current = null;
+        if (recognitionRef.current) {
+          try {
+            recognitionRef.current.abort();
+          } catch {
+            // Ignore
+          }
+          recognitionRef.current = null;
+        }
+      };
     }
 
-    return () => {
-      wakeActiveRef.current = false;
-      if (recognitionRef.current) {
+    // Desktop / WebView2 VAD Wake Loop (0 network calls until speech exceeds threshold)
+    let cancelled = false;
+    let wakePipeline: VoiceAnalysisPipeline | null = null;
+    let wakeRecorder: MediaRecorder | null = null;
+    let pollId: number | null = null;
+    let recordingWakeBurst = false;
+    let burstTimerId: number | null = null;
+
+    const cleanupDesktopWake = () => {
+      cancelled = true;
+      if (pollId !== null) window.clearInterval(pollId);
+      if (burstTimerId !== null) window.clearTimeout(burstTimerId);
+      if (wakeRecorder && wakeRecorder.state !== "inactive") {
         try {
-          recognitionRef.current.abort();
+          wakeRecorder.stop();
         } catch {
           // Ignore
         }
-        recognitionRef.current = null;
       }
+      wakePipeline?.cleanup();
+      wakePipeline = null;
     };
-  }, [wakeWordEnabled, wakeSupported, startRecognition]);
+    desktopWakeCleanupRef.current = cleanupDesktopWake;
+
+    void getFilteredMicStream()
+      .then((rawStream) => {
+        if (cancelled) {
+          rawStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const pipe = createVoiceAnalysisPipeline(rawStream, sensitivityRef.current);
+        wakePipeline = pipe;
+        const mime = pickRecorderMime();
+
+        pollId = window.setInterval(() => {
+          if (
+            cancelled ||
+            recordingWakeBurst ||
+            manualActiveRef.current ||
+            busyRef.current ||
+            speakingRef.current ||
+            performance.now() < ttsCooldownUntilRef.current
+          ) {
+            return;
+          }
+          const triggerThreshold = sensitivityRef.current === "strict" ? 0.025 : 0.015;
+          if (pipe.getCurrentRms() < triggerThreshold) {
+            return;
+          }
+
+          recordingWakeBurst = true;
+          pipe.resetStats();
+          const chunks: Blob[] = [];
+          const rec = mime
+            ? new MediaRecorder(pipe.filteredStream, { mimeType: mime })
+            : new MediaRecorder(pipe.filteredStream);
+          wakeRecorder = rec;
+          rec.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+          };
+          rec.onstop = () => {
+            recordingWakeBurst = false;
+            if (cancelled) return;
+            const summary = pipe.getSummary();
+            const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+            if (blob.size < 600) return;
+
+            const verdict = evaluateOwnerVoiceMatch(
+              summary,
+              profileRef.current,
+              ownerOnlyRef.current,
+              sensitivityRef.current
+            );
+            if (!verdict.accepted) return;
+
+            void requestSttTranscript(blob)
+              .then((transcript) => {
+                if (cancelled || !transcript) return;
+                const match = transcript.match(WAKE_REGEX);
+                if (!match) return;
+                playActivationChime();
+                const cmd = (match[1] || "").trim();
+                if (cmd) {
+                  onFinalRef.current(cmd, true);
+                } else {
+                  void startMediaRecording();
+                }
+              })
+              .catch(() => {
+                // Ignore transient wake STT failures cleanly
+              });
+          };
+
+          rec.start(200);
+          const stopBurst = () => {
+            if (burstTimerId !== null) {
+              window.clearTimeout(burstTimerId);
+              burstTimerId = null;
+            }
+            if (rec.state !== "inactive") {
+              try {
+                rec.stop();
+              } catch {
+                recordingWakeBurst = false;
+              }
+            }
+          };
+          const silenceWatch = window.setInterval(() => {
+            if (cancelled || !recordingWakeBurst) {
+              window.clearInterval(silenceWatch);
+              return;
+            }
+            if (pipe.isSilentFor(950)) {
+              window.clearInterval(silenceWatch);
+              stopBurst();
+            }
+          }, 180);
+          burstTimerId = window.setTimeout(() => {
+            window.clearInterval(silenceWatch);
+            stopBurst();
+          }, 4200);
+        }, 120);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVoiceError("Mic unavailable for Wake Word listening.");
+        }
+      });
+
+    return cleanupDesktopWake;
+  }, [wakeWordEnabled, wakeSupported, startRecognition, startMediaRecording]);
 
   useEffect(() => {
     return () => {
       stopSpeaking();
       stopMediaRecorder();
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
+      pipelineRef.current?.cleanup();
+      desktopWakeCleanupRef.current?.();
+      browserWakeMonitorRef.current?.cleanup();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();

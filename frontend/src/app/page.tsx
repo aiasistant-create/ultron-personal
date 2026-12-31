@@ -210,7 +210,11 @@ export default function UltronDashboard() {
     wakeWordEnabled: settings.wakeWordEnabled,
     voiceReplyEnabled: settings.voiceReplyEnabled,
     voiceEngine: settings.voiceEngine,
+    speechLang: settings.speechLang,
     autoSendVoice: settings.autoSendVoice,
+    ownerVoiceOnly: settings.ownerVoiceOnly,
+    voiceSensitivity: settings.voiceSensitivity,
+    ownerVoiceProfile: settings.ownerVoiceProfile,
     isBusy: isLoading,
     onFinalTranscript: (text, shouldAutoSend) => {
       if (shouldAutoSend) {
